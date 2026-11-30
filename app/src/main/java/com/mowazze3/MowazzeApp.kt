@@ -38,9 +38,12 @@ class MowazzeApp : Application() {
     val shareEngine: ShareEngine by lazy {
         when {
             BuildConfig.DEBUG && File(filesDir, "use_fake_engine").exists() -> FakeShareEngine()
-            else -> AdaptiveShareEngine(this, settingsStore)
+            else -> AdaptiveShareEngine(this, settingsStore, scope = appScope)
         }
     }
+
+    val proxyPort: Int
+        get() = (shareEngine as? AdaptiveShareEngine)?.proxyPort ?: 8245
 
     val shareRepository by lazy { ShareRepository(shareEngine, settingsStore, appScope) }
 

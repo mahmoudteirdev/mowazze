@@ -89,6 +89,20 @@ class ShareService : Service() {
                     )
                     .build()
                 manager.notify(QUOTA_NOTIFICATION_ID, notification)
+            } else if (event is ShareEvent.QuotaReached100) {
+                manager.createNotificationChannel(
+                    NotificationChannel(QUOTA_CHANNEL_ID, getString(R.string.notif_quota), NotificationManager.IMPORTANCE_HIGH),
+                )
+                val notification = NotificationCompat.Builder(this, QUOTA_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_warning)
+                    .setContentTitle(getString(R.string.notif_quota))
+                    .setContentText(getString(R.string.alert_100))
+                    .setAutoCancel(true)
+                    .setContentIntent(
+                        PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE),
+                    )
+                    .build()
+                manager.notify(QUOTA_NOTIFICATION_ID, notification)
             }
         }
     }

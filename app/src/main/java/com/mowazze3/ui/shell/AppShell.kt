@@ -200,6 +200,7 @@ private fun AnnounceSharingEvents(app: MowazzeApp) {
                 is ShareEvent.ClientJoined -> snackbar.show(resources.getString(R.string.toast_joined, event.client.name))
                 is ShareEvent.ClientLeft -> Unit
                 ShareEvent.QuotaAlert80 -> snackbar.show(resources.getString(R.string.alert_80))
+                ShareEvent.QuotaReached100 -> snackbar.show(resources.getString(R.string.alert_100))
             }
         }
     }

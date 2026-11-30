@@ -7,6 +7,7 @@ import com.mowazze3.domain.NetworkConfig
 import com.mowazze3.domain.PermissionLevel
 import com.mowazze3.domain.SettingsStore
 import com.mowazze3.domain.ShizukuStatus
+import com.mowazze3.domain.ThemeMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -61,6 +62,8 @@ private class MemoryStore : SettingsStore {
     override suspend fun saveUsage(usage: DailyUsage) = Unit
     override suspend fun setDataQuota(bytes: Long?) = settings.update { it.copy(dataQuotaBytes = bytes) }
     override suspend fun setAlertQuota80(enabled: Boolean) = settings.update { it.copy(alertQuota80 = enabled) }
+    override suspend fun setAutoStopOnQuota(enabled: Boolean) = settings.update { it.copy(autoStopOnQuota = enabled) }
+    override suspend fun setThemeMode(mode: ThemeMode) = settings.update { it.copy(themeMode = mode) }
     override suspend fun setMaxDevices(limit: Int?) = settings.update { it.copy(maxDevices = limit) }
     override suspend fun setBlockedClients(clients: Set<String>) = settings.update { it.copy(blockedClients = clients) }
     override suspend fun setSpeedLimits(limits: Map<String, String>) = settings.update { it.copy(speedLimits = limits) }
@@ -140,6 +143,28 @@ class OnboardingModelTest {
         f.model.confirmLevel()
         advanceUntilIdle()
         assertEquals(PermissionLevel.ROOT, f.savedLevel)
+    }
+
+    @Test
+    fun `denying root clears requesting and sets denied`() = onboardingTest(FakeProbe(root = true)) { f ->
+        scanned(f)
+        f.model.confirmLevel()
+        runCurrent()
+        assertTrue(f.state.requesting)
+        f.probe.rootAnswer.complete(false)
+        advanceUntilIdle()
+        assertFalse(f.state.requesting)
+        assertTrue(f.state.denied)
+        assertNull(f.savedLevel)
+    }
+
+    @Test
+    fun `refresh re-checks root binary availability`() = onboardingTest(FakeProbe(root = false)) { f ->
+        scanned(f)
+        assertFalse(f.state.rootFound)
+        f.probe.root = true
+        f.model.refresh()
+        assertTrue(f.state.rootFound)
     }
 
     @Test

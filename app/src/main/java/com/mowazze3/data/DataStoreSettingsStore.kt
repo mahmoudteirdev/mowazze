@@ -16,6 +16,7 @@ import com.mowazze3.domain.DailyUsage
 import com.mowazze3.domain.NetworkConfig
 import com.mowazze3.domain.PermissionLevel
 import com.mowazze3.domain.SettingsStore
+import com.mowazze3.domain.ThemeMode
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
@@ -49,6 +50,8 @@ class DataStoreSettingsStore(context: Context) : SettingsStore {
             notifyNewDevice = p[NOTIFY_NEW_DEVICE] ?: true,
             dataQuotaBytes = p[DATA_QUOTA_BYTES] ?: 5_000_000_000L,
             alertQuota80 = p[ALERT_QUOTA_80] ?: false,
+            autoStopOnQuota = p[AUTO_STOP_ON_QUOTA] ?: false,
+            themeMode = p[THEME_MODE]?.let { name -> ThemeMode.entries.firstOrNull { it.name == name } } ?: ThemeMode.SYSTEM,
             maxDevices = p[MAX_DEVICES],
             blockedClients = p[BLOCKED_CLIENTS] ?: emptySet(),
             speedLimits = limits,
@@ -86,6 +89,14 @@ class DataStoreSettingsStore(context: Context) : SettingsStore {
 
     override suspend fun setAlertQuota80(enabled: Boolean) {
         dataStore.edit { it[ALERT_QUOTA_80] = enabled }
+    }
+
+    override suspend fun setAutoStopOnQuota(enabled: Boolean) {
+        dataStore.edit { it[AUTO_STOP_ON_QUOTA] = enabled }
+    }
+
+    override suspend fun setThemeMode(mode: ThemeMode) {
+        dataStore.edit { it[THEME_MODE] = mode.name }
     }
 
     override suspend fun setMaxDevices(limit: Int?) {
@@ -148,6 +159,8 @@ class DataStoreSettingsStore(context: Context) : SettingsStore {
         val NOTIFY_NEW_DEVICE = booleanPreferencesKey("notify_new_device")
         val DATA_QUOTA_BYTES = longPreferencesKey("data_quota_bytes")
         val ALERT_QUOTA_80 = booleanPreferencesKey("alert_quota_80")
+        val AUTO_STOP_ON_QUOTA = booleanPreferencesKey("auto_stop_on_quota")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val MAX_DEVICES = intPreferencesKey("max_devices")
         val BLOCKED_CLIENTS = stringSetPreferencesKey("blocked_clients")
         val SPEED_LIMITS = stringPreferencesKey("speed_limits")

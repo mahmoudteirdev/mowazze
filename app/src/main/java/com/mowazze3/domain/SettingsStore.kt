@@ -2,6 +2,8 @@ package com.mowazze3.domain
 
 import kotlinx.coroutines.flow.Flow
 
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
 data class AppSettings(
     /** Null until the person finishes first-run setup. */
     val level: PermissionLevel? = null,
@@ -10,6 +12,8 @@ data class AppSettings(
     val notifyNewDevice: Boolean = true,
     val dataQuotaBytes: Long? = 5_000_000_000L,
     val alertQuota80: Boolean = false,
+    val autoStopOnQuota: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val maxDevices: Int? = null,
     val blockedClients: Set<String> = emptySet(),
     val speedLimits: Map<String, String> = emptyMap(),
@@ -31,6 +35,8 @@ interface SettingsStore {
     suspend fun setNotifyNewDevice(enabled: Boolean)
     suspend fun setDataQuota(bytes: Long?)
     suspend fun setAlertQuota80(enabled: Boolean)
+    suspend fun setAutoStopOnQuota(enabled: Boolean)
+    suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setMaxDevices(limit: Int?)
     suspend fun setBlockedClients(clients: Set<String>)
     suspend fun setSpeedLimits(limits: Map<String, String>)

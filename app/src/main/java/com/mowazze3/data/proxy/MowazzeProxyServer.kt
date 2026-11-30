@@ -1,8 +1,11 @@
 package com.mowazze3.data.proxy
 
 import android.util.Log
+import java.io.BufferedInputStream
+import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.PushbackInputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -13,26 +16,31 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 private const val TAG = "MowazzeProxy"
 private const val BUFFER_SIZE = 16 * 1024
 private const val DEFAULT_PORT = 8245
 private const val SOCKET_TIMEOUT_MILLIS = 30_000
+private const val CLIENT_EXPIRY_MILLIS = 120_000L
 
 /**
- * Lightweight embedded HTTP/HTTPS proxy server that routes traffic from connected Wi-Fi Direct clients
- * to the phone's active upstream connection (e.g. Wi-Fi).
+ * Lightweight embedded HTTP/HTTPS (CONNECT) + SOCKS5 proxy server that routes traffic from
+ * connected Wi-Fi Direct clients to the phone's active upstream connection (e.g. Wi-Fi).
+ * Also serves `/proxy.pac`, tracks per-client byte counts, and enforces IP blocklists,
+ * per-client bandwidth throttling, and maximum simultaneous client limits.
  */
 class MowazzeProxyServer(
     val port: Int = DEFAULT_PORT,
     private val bindAddress: InetAddress? = null,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
     private val running = AtomicBoolean(false)
     private val activeSockets = ConcurrentHashMap.newKeySet<Socket>()
@@ -40,15 +48,40 @@ class MowazzeProxyServer(
     private val _totalBytes = AtomicLong(0L)
     val totalBytes: Long get() = _totalBytes.get()
 
+    val actualPort: Int get() = serverSocket?.localPort ?: port
+
+    private val clientBytes = ConcurrentHashMap<String, AtomicLong>()
+    private val recentClients = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    var blockedIps: Set<String> = emptySet()
+
+    @Volatile
+    var maxClients: Int? = null
+
+    /** Maps client IP -> speed cap in Mbps (e.g. 2 for "2 Mb/s"). */
+    @Volatile
+    var speedLimitsMbps: Map<String, Int> = emptyMap()
+
+    fun clientUsageSnapshot(): Map<String, Long> =
+        clientBytes.mapValues { it.value.get() }
+
+    fun activeClientIps(): Set<String> {
+        val cutoff = System.currentTimeMillis() - CLIENT_EXPIRY_MILLIS
+        recentClients.entries.removeIf { it.value < cutoff }
+        return recentClients.keys.toSet()
+    }
+
     fun start(): Int {
-        if (running.getAndSet(true)) return serverSocket?.localPort ?: port
+        if (running.getAndSet(true)) return actualPort
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val server = ServerSocket()
             server.reuseAddress = true
             val address = if (bindAddress != null) InetSocketAddress(bindAddress, port) else InetSocketAddress(port)
             server.bind(address)
             serverSocket = server
-            val actualPort = server.localPort
+            val boundPort = server.localPort
 
             scope.launch {
                 while (isActive && running.get()) {
@@ -74,8 +107,8 @@ class MowazzeProxyServer(
                     }
                 }
             }
-            Log.i(TAG, "Proxy server listening on port $actualPort")
-            return actualPort
+            Log.i(TAG, "Proxy server listening on port $boundPort")
+            return boundPort
         } catch (e: Exception) {
             running.set(false)
             Log.e(TAG, "Failed to start proxy server on port $port", e)
@@ -92,14 +125,58 @@ class MowazzeProxyServer(
 
         activeSockets.forEach { closeQuietly(it) }
         activeSockets.clear()
+        clientBytes.clear()
+        recentClients.clear()
         scope.cancel()
         Log.i(TAG, "Proxy server stopped")
     }
 
-    private fun handleClient(client: Socket) {
-        val clientIn = client.getInputStream()
+    private suspend fun handleClient(client: Socket) {
+        val clientIp = client.inetAddress?.hostAddress ?: "unknown"
+        if (clientIp in blockedIps) {
+            closeQuietly(client)
+            return
+        }
+
+        val pushIn = PushbackInputStream(BufferedInputStream(client.getInputStream()), 1)
         val clientOut = client.getOutputStream()
 
+        val firstByte = pushIn.read()
+        if (firstByte == -1) return
+        pushIn.unread(firstByte)
+
+        if (firstByte == SOCKS5_VERSION) {
+            if (!admitClient(clientIp)) {
+                clientOut.write(byteArrayOf(0x05, 0x02)) // Reject unpermitted client
+                clientOut.flush()
+                return
+            }
+            handleSocks5(client, pushIn, clientOut, clientIp)
+        } else {
+            handleHttp(client, pushIn, clientOut, clientIp)
+        }
+    }
+
+    private fun admitClient(clientIp: String): Boolean {
+        if (clientIp in blockedIps) return false
+        val now = System.currentTimeMillis()
+        val cutoff = now - CLIENT_EXPIRY_MILLIS
+        recentClients.entries.removeIf { it.value < cutoff }
+
+        val limit = maxClients
+        if (limit != null && !recentClients.containsKey(clientIp) && recentClients.size >= limit) {
+            return false
+        }
+        recentClients[clientIp] = now
+        return true
+    }
+
+    private suspend fun handleHttp(
+        client: Socket,
+        clientIn: InputStream,
+        clientOut: OutputStream,
+        clientIp: String,
+    ) {
         val initialLine = readLine(clientIn) ?: return
         val parts = initialLine.trim().split(" ")
         if (parts.size < 2) return
@@ -107,26 +184,111 @@ class MowazzeProxyServer(
         val method = parts[0].uppercase()
         val targetUri = parts[1]
 
-        // Serve PAC auto-config file if requested
+        // Serve PAC auto-config file even before admission limit applies
         if (method == "GET" && (targetUri.endsWith("/proxy.pac") || targetUri.endsWith("/pac"))) {
             servePacFile(clientOut)
             return
         }
 
+        if (!admitClient(clientIp)) {
+            clientOut.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            clientOut.flush()
+            return
+        }
+
         if (method == "CONNECT") {
-            handleConnect(client, clientIn, clientOut, targetUri)
+            handleConnect(client, clientIn, clientOut, targetUri, clientIp)
         } else {
-            handlePlainHttp(client, clientIn, clientOut, initialLine, targetUri)
+            handlePlainHttp(client, clientIn, clientOut, initialLine, targetUri, clientIp)
         }
     }
 
-    /** HTTPS tunneling through HTTP CONNECT */
-    private fun handleConnect(client: Socket, clientIn: InputStream, clientOut: OutputStream, targetUri: String) {
-        val hostPort = targetUri.split(":")
-        val host = hostPort[0]
-        val port = hostPort.getOrNull(1)?.toIntOrNull() ?: 443
+    /** SOCKS5 (RFC 1928) TCP CONNECT tunneling */
+    private suspend fun handleSocks5(
+        client: Socket,
+        clientIn: InputStream,
+        clientOut: OutputStream,
+        clientIp: String,
+    ) {
+        val ver = readExactByte(clientIn)
+        val nMethods = readExactByte(clientIn)
+        if (ver != SOCKS5_VERSION || nMethods <= 0) return
 
-        // Consume all remaining client headers until the blank line
+        val methods = readExactBytes(clientIn, nMethods)
+        if (0x00.toByte() !in methods) {
+            clientOut.write(byteArrayOf(0x05, 0xFF.toByte()))
+            clientOut.flush()
+            return
+        }
+        clientOut.write(byteArrayOf(0x05, 0x00))
+        clientOut.flush()
+
+        val header = readExactBytes(clientIn, 4)
+        val reqVer = header[0].toInt() and 0xFF
+        val cmd = header[1].toInt() and 0xFF
+        val atyp = header[3].toInt() and 0xFF
+        if (reqVer != SOCKS5_VERSION) return
+
+        val host = when (atyp) {
+            0x01 -> InetAddress.getByAddress(readExactBytes(clientIn, 4)).hostAddress.orEmpty()
+            0x03 -> {
+                val len = readExactByte(clientIn)
+                String(readExactBytes(clientIn, len), Charsets.UTF_8)
+            }
+            0x04 -> InetAddress.getByAddress(readExactBytes(clientIn, 16)).hostAddress.orEmpty()
+            else -> {
+                clientOut.write(socks5Reply(0x08))
+                clientOut.flush()
+                return
+            }
+        }
+        val portBytes = readExactBytes(clientIn, 2)
+        val port = ((portBytes[0].toInt() and 0xFF) shl 8) or (portBytes[1].toInt() and 0xFF)
+
+        if (cmd != 0x01) {
+            clientOut.write(socks5Reply(0x07))
+            clientOut.flush()
+            return
+        }
+
+        val targetSocket = try {
+            Socket().apply {
+                soTimeout = SOCKET_TIMEOUT_MILLIS
+                connect(InetSocketAddress(host, port), 10_000)
+            }
+        } catch (_: Exception) {
+            clientOut.write(socks5Reply(0x05))
+            clientOut.flush()
+            return
+        }
+
+        activeSockets.add(targetSocket)
+        try {
+            clientOut.write(socks5Reply(0x00))
+            clientOut.flush()
+            relayBidirectional(client, targetSocket, clientIp)
+        } finally {
+            closeQuietly(targetSocket)
+            activeSockets.remove(targetSocket)
+        }
+    }
+
+    private fun socks5Reply(rep: Int): ByteArray =
+        byteArrayOf(0x05, rep.toByte(), 0x00, 0x01, 0, 0, 0, 0, 0, 0)
+
+    /** HTTPS tunneling through HTTP CONNECT (supports IPv4, domains, and bracketed IPv6 literals). */
+    private suspend fun handleConnect(
+        client: Socket,
+        clientIn: InputStream,
+        clientOut: OutputStream,
+        targetUri: String,
+        clientIp: String,
+    ) {
+        val colonIdx = targetUri.lastIndexOf(':')
+        val rawHost = if (colonIdx > 0) targetUri.substring(0, colonIdx) else targetUri
+        val host = rawHost.removeSurrounding("[", "]")
+        val port = if (colonIdx > 0) targetUri.substring(colonIdx + 1).toIntOrNull() ?: 443 else 443
+
         while (true) {
             val line = readLine(clientIn) ?: break
             if (line.isEmpty() || line == "\r") break
@@ -137,7 +299,7 @@ class MowazzeProxyServer(
                 soTimeout = SOCKET_TIMEOUT_MILLIS
                 connect(InetSocketAddress(host, port), 10_000)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             clientOut.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".toByteArray())
             clientOut.flush()
             return
@@ -147,9 +309,7 @@ class MowazzeProxyServer(
         try {
             clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
             clientOut.flush()
-
-            // Bi-directional relay between client and target
-            relayBidirectional(client, targetSocket)
+            relayBidirectional(client, targetSocket, clientIp)
         } finally {
             closeQuietly(targetSocket)
             activeSockets.remove(targetSocket)
@@ -157,12 +317,13 @@ class MowazzeProxyServer(
     }
 
     /** Plain HTTP proxy forwarding */
-    private fun handlePlainHttp(
+    private suspend fun handlePlainHttp(
         client: Socket,
         clientIn: InputStream,
         clientOut: OutputStream,
         initialLine: String,
         targetUri: String,
+        clientIp: String,
     ) {
         var host = ""
         var port = 80
@@ -171,12 +332,9 @@ class MowazzeProxyServer(
         if (targetUri.startsWith("http://", ignoreCase = true)) {
             val noScheme = targetUri.substring(7)
             val hostPart = noScheme.substringBefore("/")
-            if (":" in hostPart) {
-                host = hostPart.substringBefore(":")
-                port = hostPart.substringAfter(":").toIntOrNull() ?: 80
-            } else {
-                host = hostPart
-            }
+            val parsed = parseHostPort(hostPart, 80)
+            host = parsed.first
+            port = parsed.second
         }
 
         while (true) {
@@ -184,14 +342,10 @@ class MowazzeProxyServer(
             if (line.isEmpty() || line == "\r") break
             if (host.isEmpty() && line.startsWith("Host:", ignoreCase = true)) {
                 val hostHeader = line.substringAfter(":").trim()
-                if (":" in hostHeader) {
-                    host = hostHeader.substringBefore(":")
-                    port = hostHeader.substringAfter(":").toIntOrNull() ?: 80
-                } else {
-                    host = hostHeader
-                }
+                val parsed = parseHostPort(hostHeader, 80)
+                host = parsed.first
+                port = parsed.second
             }
-            // Strip proxy-connection header
             if (!line.startsWith("Proxy-Connection:", ignoreCase = true)) {
                 headers.add(line)
             }
@@ -230,44 +384,111 @@ class MowazzeProxyServer(
             val headerBytes = requestBuilder.toString().toByteArray()
             targetOut.write(headerBytes)
             targetOut.flush()
-            _totalBytes.addAndGet(headerBytes.size.toLong())
+            recordBytes(clientIp, headerBytes.size.toLong())
 
-            relayBidirectional(client, targetSocket)
+            relayBidirectional(client, targetSocket, clientIp)
         } finally {
             closeQuietly(targetSocket)
             activeSockets.remove(targetSocket)
         }
     }
 
-    private fun relayBidirectional(s1: Socket, s2: Socket) {
-        val job1 = scope.launch { pipe(s1.getInputStream(), s2.getOutputStream()) }
-        val job2 = scope.launch { pipe(s2.getInputStream(), s1.getOutputStream()) }
-        // Wait until one stream ends, then close sockets
-        while (running.get() && job1.isActive && job2.isActive) {
-            Thread.sleep(100)
+    private fun parseHostPort(authority: String, defaultPort: Int): Pair<String, Int> {
+        return if (authority.startsWith("[")) {
+            val endBracket = authority.indexOf(']')
+            if (endBracket != -1) {
+                val host = authority.substring(1, endBracket)
+                val rest = authority.substring(endBracket + 1)
+                val port = if (rest.startsWith(":")) rest.substring(1).toIntOrNull() ?: defaultPort else defaultPort
+                host to port
+            } else {
+                authority to defaultPort
+            }
+        } else if (":" in authority) {
+            authority.substringBefore(":") to (authority.substringAfter(":").toIntOrNull() ?: defaultPort)
+        } else {
+            authority to defaultPort
         }
-        job1.cancel()
-        job2.cancel()
     }
 
-    private fun pipe(input: InputStream, output: OutputStream) {
+    private suspend fun relayBidirectional(client: Socket, target: Socket, clientIp: String) = coroutineScope {
+        val up = launch {
+            pipe(
+                input = client.getInputStream(),
+                output = target.getOutputStream(),
+                clientIp = clientIp,
+                peerSocket = client,
+                halfCloseTarget = target,
+                limitLookup = null,
+            )
+        }
+        val down = launch {
+            pipe(
+                input = target.getInputStream(),
+                output = client.getOutputStream(),
+                clientIp = clientIp,
+                peerSocket = target,
+                halfCloseTarget = client,
+                limitLookup = { speedLimitsMbps[clientIp] },
+            )
+        }
+        joinAll(up, down)
+    }
+
+    private suspend fun pipe(
+        input: InputStream,
+        output: OutputStream,
+        clientIp: String,
+        peerSocket: Socket,
+        halfCloseTarget: Socket,
+        limitLookup: (() -> Int?)?,
+    ) {
         val buffer = ByteArray(BUFFER_SIZE)
+        var windowStartNs = System.nanoTime()
+        var bytesInWindow = 0L
+
         try {
-            while (running.get()) {
+            while (running.get() && clientIp !in blockedIps) {
                 val read = input.read(buffer)
-                if (read <= 0) break
+                if (read <= 0) {
+                    runCatching { halfCloseTarget.shutdownOutput() }
+                    break
+                }
+                recordBytes(clientIp, read.toLong())
                 output.write(buffer, 0, read)
                 output.flush()
-                _totalBytes.addAndGet(read.toLong())
+
+                val mbps = limitLookup?.invoke()
+                if (mbps != null && mbps > 0) {
+                    val sliceBytes = ((mbps * 125_000L) / 10L).coerceAtLeast(1024L)
+                    bytesInWindow += read
+                    if (bytesInWindow >= sliceBytes) {
+                        val elapsedMs = (System.nanoTime() - windowStartNs) / 1_000_000L
+                        if (elapsedMs < 100L) {
+                            delay(100L - elapsedMs)
+                        }
+                        windowStartNs = System.nanoTime()
+                        bytesInWindow = 0L
+                    }
+                }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            closeQuietly(peerSocket)
+            closeQuietly(halfCloseTarget)
+        }
+    }
+
+    private fun recordBytes(clientIp: String, count: Long) {
+        _totalBytes.addAndGet(count)
+        clientBytes.computeIfAbsent(clientIp) { AtomicLong(0L) }.addAndGet(count)
+        recentClients[clientIp] = System.currentTimeMillis()
     }
 
     private fun servePacFile(clientOut: OutputStream) {
-        val actualPort = serverSocket?.localPort ?: port
+        val boundPort = actualPort
         val pacContent = """
             function FindProxyForURL(url, host) {
-                return "PROXY 192.168.49.1:$actualPort; DIRECT";
+                return "PROXY 192.168.49.1:$boundPort; DIRECT";
             }
         """.trimIndent()
 
@@ -295,9 +516,30 @@ class MowazzeProxyServer(
         return sb.toString()
     }
 
+    private fun readExactByte(input: InputStream): Int {
+        val b = input.read()
+        if (b == -1) throw EOFException("Unexpected end of stream")
+        return b
+    }
+
+    private fun readExactBytes(input: InputStream, count: Int): ByteArray {
+        val buf = ByteArray(count)
+        var offset = 0
+        while (offset < count) {
+            val read = input.read(buf, offset, count - offset)
+            if (read == -1) throw EOFException("Unexpected end of stream")
+            offset += read
+        }
+        return buf
+    }
+
     private fun closeQuietly(socket: Socket?) {
         try {
             socket?.close()
         } catch (_: Exception) {}
+    }
+
+    private companion object {
+        const val SOCKS5_VERSION = 0x05
     }
 }

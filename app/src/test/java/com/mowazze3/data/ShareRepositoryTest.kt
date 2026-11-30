@@ -13,6 +13,7 @@ import com.mowazze3.domain.SettingsStore
 import com.mowazze3.domain.ShareEngine
 import com.mowazze3.domain.ShareState
 import com.mowazze3.domain.StartResult
+import com.mowazze3.domain.ThemeMode
 import com.mowazze3.domain.connectedCount
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -70,6 +71,23 @@ private class TestEngine : ShareEngine {
 
     override suspend fun isRunning() = running
 
+    var lastBlockedIds: Set<String> = emptySet()
+    var lastBlockedIps: Set<String> = emptySet()
+    var lastSpeedLimitsByIp: Map<String, Int> = emptyMap()
+    var lastMaxDevices: Int? = null
+
+    override suspend fun applyPolicies(
+        blockedIds: Set<String>,
+        blockedIps: Set<String>,
+        speedLimitsByIp: Map<String, Int>,
+        maxDevices: Int?,
+    ) {
+        lastBlockedIds = blockedIds
+        lastBlockedIps = blockedIps
+        lastSpeedLimitsByIp = speedLimitsByIp
+        lastMaxDevices = maxDevices
+    }
+
     fun emit(
         clients: List<Client> = emptyList(),
         hasInternet: Boolean = true,
@@ -102,6 +120,8 @@ private class MemoryStore(network: NetworkConfig? = NETWORK) : SettingsStore {
     }
     override suspend fun setDataQuota(bytes: Long?) = settings.update { it.copy(dataQuotaBytes = bytes) }
     override suspend fun setAlertQuota80(enabled: Boolean) = settings.update { it.copy(alertQuota80 = enabled) }
+    override suspend fun setAutoStopOnQuota(enabled: Boolean) = settings.update { it.copy(autoStopOnQuota = enabled) }
+    override suspend fun setThemeMode(mode: ThemeMode) = settings.update { it.copy(themeMode = mode) }
     override suspend fun setMaxDevices(limit: Int?) = settings.update { it.copy(maxDevices = limit) }
     override suspend fun setBlockedClients(clients: Set<String>) = settings.update { it.copy(blockedClients = clients) }
     override suspend fun setSpeedLimits(limits: Map<String, String>) = settings.update { it.copy(speedLimits = limits) }
@@ -535,5 +555,39 @@ class ShareRepositoryTest {
         f.repository.restore()
         advanceUntilIdle()
         assertEquals(ShareState.Off, f.repository.state.value)
+    }
+
+    @Test
+    fun `reaching 100 percent quota emits QuotaReached100 and auto-stops when enabled`() = repositoryTest { f ->
+        f.repository.setDataQuota(1_000L)
+        f.repository.setAutoStopOnQuota(true)
+        f.repository.start()
+        advanceUntilIdle()
+
+        f.engine.emit(sessionBytes = 1_000L)
+        runCurrent()
+        advanceUntilIdle()
+
+        assertTrue(ShareEvent.QuotaReached100 in f.events)
+        assertEquals(ShareState.Off, f.repository.state.value)
+        assertEquals(1, f.engine.stopCount)
+    }
+
+    @Test
+    fun `blocking and speed limiting clients propagate policies to the engine`() = repositoryTest { f ->
+        f.repository.start()
+        advanceUntilIdle()
+        f.engine.emit(listOf(LAPTOP))
+        runCurrent()
+
+        f.repository.blockClient(LAPTOP.id)
+        f.repository.setClientSpeedLimit(LAPTOP.id, "5 Mb/s")
+        f.repository.setMaxDevices(3)
+        advanceUntilIdle()
+
+        assertEquals(setOf(LAPTOP.id), f.engine.lastBlockedIds)
+        assertEquals(setOf(LAPTOP.ip), f.engine.lastBlockedIps)
+        assertEquals(mapOf(LAPTOP.ip to 5), f.engine.lastSpeedLimitsByIp)
+        assertEquals(3, f.engine.lastMaxDevices)
     }
 }

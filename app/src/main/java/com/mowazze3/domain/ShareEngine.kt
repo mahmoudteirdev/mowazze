@@ -51,4 +51,12 @@ interface ShareEngine {
 
     /** True if sharing is on, for example after the app's process was killed. */
     suspend fun isRunning(): Boolean
+
+    /** Applies client policies (blocks, bandwidth caps, max simultaneous clients) if supported by the engine. */
+    suspend fun applyPolicies(
+        blockedIds: Set<String>,
+        blockedIps: Set<String>,
+        speedLimitsByIp: Map<String, Int>,
+        maxDevices: Int?,
+    ) = Unit
 }

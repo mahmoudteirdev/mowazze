@@ -206,6 +206,7 @@ private fun LevelsStep(state: OnboardingState, model: OnboardingModel) {
                 ),
                 model::confirmLevel,
                 Modifier.fillMaxWidth(),
+                loading = state.requesting && rootSelected,
             )
             MowazzeButton(stringResource(R.string.back), { model.back() }, Modifier.fillMaxWidth(), kind = ButtonKind.Text)
         },
@@ -270,6 +271,36 @@ private fun LevelsStep(state: OnboardingState, model: OnboardingModel) {
         }
         when {
             rootSelected -> {
+                if (state.denied) {
+                    val cs = MaterialTheme.colorScheme
+                    Surface(
+                        color = cs.errorContainer,
+                        contentColor = cs.onErrorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { liveRegion = LiveRegionMode.Assertive },
+                    ) {
+                        Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                                Icon(painterResource(R.drawable.ic_alert_circle), contentDescription = null, modifier = Modifier.size(22.dp))
+                                Text(
+                                    stringResource(R.string.toast_root_denied),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (state.noRootSupported) {
+                                MowazzeButton(
+                                    stringResource(R.string.try_noroot),
+                                    model::continueWithoutRoot,
+                                    Modifier.fillMaxWidth(),
+                                    kind = ButtonKind.Secondary,
+                                )
+                            }
+                        }
+                    }
+                }
                 InfoCard(
                     R.string.info_title_root,
                     listOf(

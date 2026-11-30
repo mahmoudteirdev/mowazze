@@ -129,16 +129,14 @@ class OnboardingModel(
 
     fun confirmLevel() {
         val current = _state.value
-        if (current.step != OnboardingStep.LEVELS) return
+        if (current.step != OnboardingStep.LEVELS || current.requesting) return
         when (current.selected) {
             PermissionLevel.ROOT -> {
-                scope.launch {
+                _state.update { it.copy(requesting = true, denied = false) }
+                grantJob = scope.launch {
                     val granted = probe.requestRootPermission()
-                    if (granted) {
-                        finish(PermissionLevel.ROOT)
-                    } else {
-                        _state.update { it.copy(denied = true) }
-                    }
+                    _state.update { it.copy(requesting = false, denied = !granted) }
+                    if (granted) finish(PermissionLevel.ROOT)
                 }
             }
             PermissionLevel.SHIZUKU -> {
@@ -173,19 +171,24 @@ class OnboardingModel(
         finish(PermissionLevel.NO_ROOT)
     }
 
-    /** Call when returning to the app: the person may have installed or started Shizuku meanwhile. */
+    /** Call when returning to the app: the person may have granted root or started Shizuku meanwhile. */
     fun refresh() {
         val current = _state.value
         if (current.step != OnboardingStep.LEVELS && current.step != OnboardingStep.LINK) return
         if (current.requesting) return
+        val rootFound = probe.rootBinaryFound()
         val shizuku = probe.shizukuStatus()
         _state.update {
-            val updated = it.copy(shizuku = shizuku)
-            if (updated.selected == PermissionLevel.SHIZUKU && shizuku == ShizukuStatus.NOT_INSTALLED) {
-                val fallback = if (updated.noRootSupported) PermissionLevel.NO_ROOT else PermissionLevel.SHIZUKU
-                updated.copy(selected = fallback, step = OnboardingStep.LEVELS)
-            } else {
-                updated
+            val updated = it.copy(rootFound = rootFound, shizuku = shizuku)
+            when {
+                updated.selected == PermissionLevel.SHIZUKU && shizuku == ShizukuStatus.NOT_INSTALLED -> {
+                    val fallback = if (updated.noRootSupported) PermissionLevel.NO_ROOT else PermissionLevel.SHIZUKU
+                    updated.copy(selected = fallback, step = OnboardingStep.LEVELS)
+                }
+                updated.selected == PermissionLevel.ROOT && !rootFound -> {
+                    updated.copy(selected = updated.bestLevel, step = OnboardingStep.LEVELS)
+                }
+                else -> updated
             }
         }
         if (_state.value.step == OnboardingStep.LINK && shizuku == ShizukuStatus.READY) finish(PermissionLevel.SHIZUKU)

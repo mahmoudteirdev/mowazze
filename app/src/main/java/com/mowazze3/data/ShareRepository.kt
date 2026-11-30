@@ -1,6 +1,7 @@
 package com.mowazze3.data
 
 import com.mowazze3.data.root.RootNetworkManager
+import com.mowazze3.domain.AppSettings
 import com.mowazze3.domain.Client
 import com.mowazze3.domain.DailyUsage
 import com.mowazze3.domain.EngineEvent
@@ -13,6 +14,7 @@ import com.mowazze3.domain.SettingsStore
 import com.mowazze3.domain.ShareEngine
 import com.mowazze3.domain.ShareState
 import com.mowazze3.domain.StartResult
+import com.mowazze3.domain.ThemeMode
 import com.mowazze3.domain.defaultNetwork
 import com.mowazze3.domain.validate
 import java.time.Duration
@@ -38,6 +40,7 @@ sealed interface ShareEvent {
     data class ClientJoined(val client: Client) : ShareEvent
     data class ClientLeft(val client: Client) : ShareEvent
     data object QuotaAlert80 : ShareEvent
+    data object QuotaReached100 : ShareEvent
 }
 
 sealed interface SaveResult {
@@ -78,15 +81,21 @@ class ShareRepository(
     /** Null means the next snapshot is the baseline, because the session began before this process did. */
     private var lastSessionBytes: Long? = 0
     private var alertedQuotaToday = false
+    private var alertedQuota100Today = false
+    private var lastPolicy: PolicySnapshot? = null
+
+    private data class PolicySnapshot(
+        val blockedIds: Set<String>,
+        val blockedIps: Set<String>,
+        val speedLimitsByIp: Map<String, Int>,
+        val maxDevices: Int?,
+    )
 
     fun blockClient(clientId: String) {
         scope.launch {
             val settings = store.settings.first()
             val newBlocked = settings.blockedClients + clientId
             store.setBlockedClients(newBlocked)
-            if (settings.level == PermissionLevel.ROOT) {
-                RootNetworkManager.blockClient(clientId)
-            }
             updateClientsWithSettings()
         }
     }
@@ -96,9 +105,6 @@ class ShareRepository(
             val settings = store.settings.first()
             val newBlocked = settings.blockedClients - clientId
             store.setBlockedClients(newBlocked)
-            if (settings.level == PermissionLevel.ROOT) {
-                RootNetworkManager.unblockClient(clientId)
-            }
             updateClientsWithSettings()
         }
     }
@@ -113,15 +119,28 @@ class ShareRepository(
     }
 
     fun setMaxDevices(limit: Int?) {
-        scope.launch { store.setMaxDevices(limit) }
+        scope.launch {
+            store.setMaxDevices(limit)
+            updateClientsWithSettings()
+        }
     }
 
     fun setDataQuota(bytes: Long?) {
+        alertedQuotaToday = false
+        alertedQuota100Today = false
         scope.launch { store.setDataQuota(bytes) }
     }
 
     fun setAlertQuota80(enabled: Boolean) {
         scope.launch { store.setAlertQuota80(enabled) }
+    }
+
+    fun setAutoStopOnQuota(enabled: Boolean) {
+        scope.launch { store.setAutoStopOnQuota(enabled) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        scope.launch { store.setThemeMode(mode) }
     }
 
     private suspend fun updateClientsWithSettings() {
@@ -133,8 +152,32 @@ class ShareRepository(
             )
         }
         clients = updated
+        syncPolicies(updated, settings, force = false)
         val current = _state.value as? ShareState.On ?: return
         _state.value = current.copy(clients = updated)
+    }
+
+    private suspend fun syncPolicies(currentClients: List<Client>, settings: AppSettings, force: Boolean) {
+        val blockedIds = settings.blockedClients
+        val blockedIps = currentClients
+            .filter { it.id in blockedIds && it.ip.isNotBlank() }
+            .map { it.ip }
+            .toSet()
+        val speedLimitsByIp = buildMap {
+            currentClients.forEach { client ->
+                val rawLimit = client.speedLimit ?: settings.speedLimits[client.id]
+                val mbps = rawLimit?.substringBefore(" ")?.toIntOrNull()
+                if (mbps != null && mbps > 0 && client.ip.isNotBlank()) {
+                    put(client.ip, mbps)
+                }
+            }
+        }
+        val next = PolicySnapshot(blockedIds, blockedIps, speedLimitsByIp, settings.maxDevices)
+        if (!force && next == lastPolicy) return
+        lastPolicy = next
+        runCatching {
+            engine.applyPolicies(blockedIds, blockedIps, speedLimitsByIp, settings.maxDevices)
+        }
     }
 
     /** Taps while starting or already on are ignored. From [ShareState.Failed] this is the retry. */
@@ -206,7 +249,6 @@ class ShareRepository(
 
     /** Call when the app returns to the screen, so a new day shows zero even if nothing was shared. */
     fun refreshDay() {
-        alertedQuotaToday = false
         scope.launch { currentUsage() }
     }
 
@@ -222,20 +264,28 @@ class ShareRepository(
         val network = currentNetwork()
         if (!alreadyRunning && !startEngine(network)) return
 
+        val effectiveNetwork = if (engine.networkControl != NetworkControl.NONE) {
+            engine.readNetwork()?.also { real ->
+                if (real != network) store.setNetwork(real)
+            } ?: network
+        } else {
+            network
+        }
+
         val settings = store.settings.first()
         if (settings.level == PermissionLevel.ROOT) {
             try {
                 if (settings.ttlValue != null) RootNetworkManager.applyTtl(settings.ttlValue)
                 if (settings.vpnTethering) RootNetworkManager.applyVpnTethering(true)
                 if (settings.adBlockDns) RootNetworkManager.applyAdBlock(true)
-                settings.blockedClients.forEach { RootNetworkManager.blockClient(it) }
             } catch (_: Exception) { }
         }
+        syncPolicies(emptyList(), settings, force = true)
 
         lastSessionBytes = if (alreadyRunning) null else 0
         clients = emptyList()
         currentUsage()
-        _state.value = ShareState.On(network?.ssid.orEmpty(), emptyList(), hasInternet = true, downMbps = null)
+        _state.value = ShareState.On(effectiveNetwork?.ssid.orEmpty(), emptyList(), hasInternet = true, downMbps = null)
         if (announce) _events.tryEmit(ShareEvent.SharingStarted)
 
         try {
@@ -297,13 +347,22 @@ class ShareRepository(
         }
         announceChanges(enriched)
         clients = enriched
+        syncPolicies(enriched, settings, force = false)
         recordBytes(snapshot.sessionBytes)
 
         val quota = settings.dataQuotaBytes
-        if (settings.alertQuota80 && quota != null && !alertedQuotaToday) {
-            if (_usageToday.value >= (quota * 0.8)) {
+        if (quota != null && quota > 0L) {
+            if (settings.alertQuota80 && !alertedQuotaToday && _usageToday.value >= (quota * 0.8)) {
                 alertedQuotaToday = true
                 _events.tryEmit(ShareEvent.QuotaAlert80)
+            }
+            if (!alertedQuota100Today && _usageToday.value >= quota) {
+                alertedQuota100Today = true
+                _events.tryEmit(ShareEvent.QuotaReached100)
+                if (settings.autoStopOnQuota) {
+                    stop()
+                    return
+                }
             }
         }
 
@@ -340,7 +399,12 @@ class ShareRepository(
 
     private suspend fun currentUsage(): DailyUsage {
         val time = now()
-        val current = (usage ?: store.loadUsage() ?: DailyUsage.startOf(time)).rolledTo(time)
+        val previous = usage ?: store.loadUsage() ?: DailyUsage.startOf(time)
+        val current = previous.rolledTo(time)
+        if (current.day != previous.day) {
+            alertedQuotaToday = false
+            alertedQuota100Today = false
+        }
         usage = current
         _usageToday.value = current.bytes
         return current
@@ -378,12 +442,12 @@ class ShareRepository(
     val tracksUsage: Boolean get() = engine.tracksUsage
 
     private suspend fun stopEngineQuietly() {
+        lastPolicy = null
         try {
             val settings = store.settings.first()
             if (settings.level == PermissionLevel.ROOT) {
-                if (settings.ttlValue != null) RootNetworkManager.applyTtl(null)
-                if (settings.vpnTethering) RootNetworkManager.applyVpnTethering(false)
-                if (settings.adBlockDns) RootNetworkManager.applyAdBlock(false)
+                RootNetworkManager.syncBlockedClients(emptySet())
+                RootNetworkManager.syncSpeedLimits(emptyMap())
             }
         } catch (_: Exception) { }
         try {

@@ -287,4 +287,26 @@
     <string name="toast_mac_invalid">صيغة عنوان MAC غير صالحة</string>
     <string name="root_not_detected_title">الروت غير مفعل</string>
     <string name="root_not_detected_desc">هذه الميزات تتطلب صلاحيات الروت (Magisk / KernelSU / APatch) عبر أمر su.</string>
+    <!-- Quota 100%, Theme, Tile, & Proxy Extras -->
+    <string name="alert_100" formatted="false">وصل الاستهلاك إلى 100% من الباقة اليومية</string>
+    <string name="auto_stop_quota">إيقاف تلقائي عند انتهاء الباقة</string>
+    <string name="auto_stop_quota_desc">يوقف المشاركة فور وصول الاستهلاك اليومي إلى 100%</string>
+    <string name="toast_auto_stop_on">سيتم إيقاف المشاركة تلقائياً عند 100%</string>
+    <string name="toast_auto_stop_off">لن تتوقف المشاركة تلقائياً عند انتهاء الباقة</string>
+    <string name="theme_section">المظهر</string>
+    <string name="theme_title">ثيم التطبيق</string>
+    <string name="theme_system">يتبع النظام</string>
+    <string name="theme_light">فاتح</string>
+    <string name="theme_dark">داكن</string>
+    <string name="copy_pac">انسخ رابط PAC</string>
+    <string name="toast_pac_copied">تم نسخ رابط الإعداد التلقائي (PAC)</string>
+    <string name="toast_proxy_copied_port">تم نسخ البروكسي (192.168.49.1:%1$d)</string>
+    <string name="proxy_step_3_port">3. أدخل المضيف: 192.168.49.1 والمنفذ: %1$d</string>
+    <string name="proxy_hint_port">لأجهزة الكمبيوتر أو إذا لم يفتح النت: اضبط البروكسي على 192.168.49.1 والمنفذ %1$d</string>
+    <string name="speed_limit_chip">حد %1$s</string>
+    <string name="tile_label">موزّع</string>
+    <string name="tile_active">%1$d متصل</string>
+    <string name="ttl_custom_hint">أدخل قيمة من 1 إلى 255</string>
+    <string name="ttl_apply_custom">تطبيق</string>
+    <string name="toast_ttl_invalid">أدخل رقماً صحيحاً بين 1 و 255</string>
 </resources>

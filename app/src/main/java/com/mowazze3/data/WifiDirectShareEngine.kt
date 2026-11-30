@@ -2,12 +2,14 @@ package com.mowazze3.data
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import com.mowazze3.data.proxy.MowazzeProxyServer
@@ -20,6 +22,9 @@ import com.mowazze3.domain.NetworkControl
 import com.mowazze3.domain.ShareEngine
 import com.mowazze3.domain.StartResult
 import com.mowazze3.domain.megabitsPerSecond
+import com.mowazze3.domain.parseNeighbours
+import java.net.BindException
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,10 +37,10 @@ import kotlinx.coroutines.withContext
 
 private const val TAG = "WifiDirectShareEngine"
 private const val POLL_MILLIS = 2_000L
-private const val PROXY_PORT = 8245
+private const val DEFAULT_PROXY_PORT = 8245
 
 /**
- * Wi-Fi Direct (P2P) + Embedded Proxy sharing engine.
+ * Wi-Fi Direct (P2P) + Embedded HTTP/SOCKS5 Proxy sharing engine.
  *
  * Solves two critical Android limitations:
  * 1. Enables sharing without root on Android 11+, which blocks ordinary apps from standard tethering.
@@ -51,9 +56,16 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
     override val tracksUsage: Boolean = true
 
     private val p2pManager = context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+    private val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+
     private var channel: WifiP2pManager.Channel? = null
     private var proxyServer: MowazzeProxyServer? = null
     private var activeGroup: WifiP2pGroup? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    val activeProxyPort: Int get() = proxyServer?.actualPort ?: DEFAULT_PROXY_PORT
 
     private fun ensureChannel(): WifiP2pManager.Channel? {
         val manager = p2pManager ?: return null
@@ -68,15 +80,11 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
         val chan = ensureChannel() ?: return@withContext StartResult.Failed(FailReason.UNKNOWN)
 
         try {
-            // First stop any lingering groups
             removeGroupSync(manager, chan)
 
-            // Start the embedded proxy server
-            val proxy = MowazzeProxyServer(port = PROXY_PORT)
-            proxy.start()
+            val proxy = startProxyWithFallback()
             proxyServer = proxy
 
-            // Create Wi-Fi P2P Group
             val created = createP2pGroup(manager, chan, config)
             if (!created) {
                 proxy.stop()
@@ -84,7 +92,6 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
                 return@withContext StartResult.Failed(FailReason.UNKNOWN)
             }
 
-            // Retrieve group credentials (SSID and Passphrase)
             val group = requestGroupInfoSync(manager, chan)
             activeGroup = group
             if (group == null) {
@@ -93,16 +100,60 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
                 return@withContext StartResult.Failed(FailReason.UNKNOWN)
             }
 
-            Log.i(TAG, "Wi-Fi Direct group created: ${group.networkName}, proxy on port $PROXY_PORT")
+            acquireLocks()
+            Log.i(TAG, "Wi-Fi Direct group created: ${group.networkName}, proxy on port ${proxy.actualPort}")
             StartResult.Started
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start Wi-Fi Direct sharing", e)
+            releaseLocks()
             proxyServer?.stop()
             proxyServer = null
             StartResult.Failed(FailReason.UNKNOWN)
         }
+    }
+
+    private fun startProxyWithFallback(): MowazzeProxyServer {
+        val primary = MowazzeProxyServer(port = DEFAULT_PROXY_PORT)
+        return try {
+            primary.start()
+            primary
+        } catch (e: BindException) {
+            Log.w(TAG, "Port $DEFAULT_PROXY_PORT busy, falling back to ephemeral port", e)
+            primary.stop()
+            MowazzeProxyServer(port = 0).also { it.start() }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireLocks() {
+        runCatching {
+            val mode = if (Build.VERSION.SDK_INT >= 29) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            if (wifiLock == null) {
+                wifiLock = wifiManager?.createWifiLock(mode, "mowazze:p2p_lock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) wifiLock?.acquire()
+        }
+        runCatching {
+            if (wakeLock == null) {
+                wakeLock = powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mowazze:proxy_wake")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wakeLock?.isHeld == false) wakeLock?.acquire(12 * 60 * 60 * 1000L)
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
     }
 
     override suspend fun stop(): Unit = withContext(Dispatchers.IO) {
@@ -114,7 +165,20 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
         activeGroup = null
         proxyServer?.stop()
         proxyServer = null
+        releaseLocks()
         Log.i(TAG, "Wi-Fi Direct sharing stopped")
+    }
+
+    override suspend fun applyPolicies(
+        blockedIds: Set<String>,
+        blockedIps: Set<String>,
+        speedLimitsByIp: Map<String, Int>,
+        maxDevices: Int?,
+    ) {
+        val proxy = proxyServer ?: return
+        proxy.blockedIps = blockedIps
+        proxy.speedLimitsMbps = speedLimitsByIp
+        proxy.maxClients = maxDevices
     }
 
     override suspend fun isRunning(): Boolean = withContext(Dispatchers.IO) {
@@ -184,13 +248,11 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
         channel: WifiP2pManager.Channel,
         config: NetworkConfig?,
     ): Boolean {
-        // Android 10+ supports custom SSID and Passphrase
         if (Build.VERSION.SDK_INT >= 29 && config != null && config.ssid.isNotBlank()) {
             val success = tryCreateWithConfig(manager, channel, config)
             if (success) return true
         }
 
-        // Standard auto-configured group
         return suspendCancellableCoroutine { continuation ->
             manager.createGroup(
                 channel,
@@ -270,22 +332,46 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
             manager.requestGroupInfo(channel) { group ->
                 if (continuation.isActive) continuation.resume(group)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             if (continuation.isActive) continuation.resume(null)
         }
     }
 
     private fun clientsFromGroup(group: WifiP2pGroup): List<Client> {
-        return group.clientList.orEmpty().map { device ->
+        val groupIface = group.`interface`.orEmpty()
+        val ipByMac = readNeighboursMap(groupIface)
+        val proxyUsage = proxyServer?.clientUsageSnapshot().orEmpty()
+        val p2pClients = group.clientList.orEmpty()
+
+        // When Android 11+ hides ip neigh, a sole P2P client maps directly to the sole active proxy client IP.
+        val soleProxyIp = proxyUsage.keys.firstOrNull { it != "127.0.0.1" && it != "::1" }
+
+        return p2pClients.map { device ->
             val name = device.deviceName?.takeIf { it.isNotBlank() } ?: device.deviceAddress
+            val macLower = device.deviceAddress.orEmpty().lowercase()
+            val resolvedIp = ipByMac[macLower]
+                ?: if (p2pClients.size == 1 && proxyUsage.size <= 1) soleProxyIp.orEmpty() else ""
+            val bytes = if (resolvedIp.isNotEmpty()) proxyUsage[resolvedIp] ?: 0L else 0L
+
             Client(
                 id = device.deviceAddress,
                 name = name,
-                ip = "", // Dynamic IP in P2P subnet (192.168.49.x)
-                usageBytesToday = 0L,
+                ip = resolvedIp,
+                usageBytesToday = bytes,
                 kind = clientKind(device),
             )
         }
+    }
+
+    private fun readNeighboursMap(iface: String): Map<String, String> {
+        if (iface.isBlank()) return emptyMap()
+        val lines = runCatching {
+            val process = ProcessBuilder("ip", "neigh", "show").redirectErrorStream(true).start()
+            val out = process.inputStream.bufferedReader().use { it.readLines() }
+            process.waitFor(1, TimeUnit.SECONDS)
+            out
+        }.getOrDefault(emptyList())
+        return parseNeighbours(lines, iface).associate { it.mac.lowercase() to it.ip }
     }
 
     private fun clientKind(device: WifiP2pDevice): ClientKind {

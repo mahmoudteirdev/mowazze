@@ -36,12 +36,17 @@ import com.mowazze3.ui.components.SnackbarController
 
 /** The way to connect without scanning. */
 @Composable
-fun ManualConnectSheet(network: NetworkConfig, isNoRoot: Boolean = false, onDismiss: () -> Unit) {
+fun ManualConnectSheet(
+    network: NetworkConfig,
+    isNoRoot: Boolean = false,
+    proxyPort: Int = 8245,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     // Lives inside the sheet: a message in the main app would sit behind the scrim.
     val snackbar = remember { SnackbarController() }
     val copiedMessage = stringResource(R.string.toast_pw_copied)
-    val proxyCopiedMessage = stringResource(R.string.toast_proxy_copied)
+    val proxyCopiedMessage = stringResource(R.string.toast_proxy_copied_port, proxyPort)
 
     MowazzeSheet(stringResource(R.string.manual_title), onDismiss) {
         Text(
@@ -52,17 +57,17 @@ fun ManualConnectSheet(network: NetworkConfig, isNoRoot: Boolean = false, onDism
         CredentialRow(R.string.network_name, network.ssid)
         CredentialRow(R.string.password, network.password)
         if (isNoRoot || network.ssid.contains("DIRECT-", ignoreCase = true)) {
-            CredentialRow(R.string.proxy_settings, "192.168.49.1:8245")
-            CredentialRow(R.string.proxy_pac, "http://192.168.49.1:8245/proxy.pac")
+            CredentialRow(R.string.proxy_settings, "192.168.49.1:$proxyPort")
+            CredentialRow(R.string.proxy_pac, "http://192.168.49.1:$proxyPort/proxy.pac")
             Text(
-                stringResource(R.string.proxy_hint),
+                stringResource(R.string.proxy_hint_port, proxyPort),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             MowazzeButton(
                 stringResource(R.string.copy_proxy),
                 {
-                    context.copyToClipboard("Proxy", "192.168.49.1:8245")
+                    context.copyToClipboard("Proxy", "192.168.49.1:$proxyPort")
                     snackbar.show(proxyCopiedMessage)
                 },
                 Modifier.fillMaxWidth(),

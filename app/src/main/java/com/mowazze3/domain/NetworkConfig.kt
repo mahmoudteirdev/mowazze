@@ -43,4 +43,4 @@ fun generatePassword(random: SecureRandom = SecureRandom()): String =
     String(CharArray(GENERATED_PASSWORD_LENGTH) { PASSWORD_ALPHABET[random.nextInt(PASSWORD_ALPHABET.length)] })
 
 fun defaultNetwork(random: SecureRandom = SecureRandom()) =
-    NetworkConfig(ssid = "Mowazze3-${1000 + random.nextInt(9000)}", password = generatePassword(random))
+    NetworkConfig(ssid = "Mowazze-${1000 + random.nextInt(9000)}", password = generatePassword(random))

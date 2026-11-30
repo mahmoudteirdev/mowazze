@@ -64,6 +64,7 @@ import com.mowazze3.domain.NetworkConfig
 import com.mowazze3.domain.NetworkControl
 import com.mowazze3.domain.NetworkError
 import com.mowazze3.domain.PermissionLevel
+import com.mowazze3.domain.ThemeMode
 import com.mowazze3.domain.formatBytes
 import com.mowazze3.domain.generatePassword
 import com.mowazze3.ui.components.ButtonKind
@@ -108,15 +109,21 @@ fun SettingsScreen(onChangeLevel: () -> Unit, onDirtyChange: (Boolean) -> Unit) 
                 modifier = Modifier.semantics { heading() },
             )
             LanguageSection()
+            ThemeSection(settings.themeMode, onSelect = { app.shareRepository.setThemeMode(it) })
             when (app.shareRepository.networkControl) {
                 NetworkControl.READ_ONLY -> SystemNetworkSection(settings.network?.ssid)
-                NetworkControl.READ_WRITE -> settings.network?.let { NetworkSection(it, canApply = true, onDirtyChange) }
+                NetworkControl.READ_WRITE -> NetworkSection(settings.network ?: NetworkConfig("", ""), canApply = true, onDirtyChange)
                 // Blank fields to fill in, because the details can only come from the person.
                 NetworkControl.NONE -> NetworkSection(settings.network ?: NetworkConfig("", ""), canApply = false, onDirtyChange)
             }
             PermissionsSection(settings.level, onChangeLevel, onOpenRootTools = { showRootToolsSheet = true })
             QuotaSection(settings.dataQuotaBytes, onOpenQuota = { showQuotaSheet = true })
-            NotificationsSection(settings.notifyNewDevice, settings.alertQuota80)
+            NotificationsSection(
+                notifyNewDevice = settings.notifyNewDevice,
+                alertQuota80 = settings.alertQuota80,
+                autoStopOnQuota = settings.autoStopOnQuota,
+                hasQuota = (settings.dataQuotaBytes ?: 0L) > 0L,
+            )
             AboutSection()
         }
     }
@@ -206,6 +213,67 @@ private fun LanguageSection() {
                 )
             }
             Text(stringResource(R.string.language_note), fontSize = 13.sp, lineHeight = 18.sp, color = cs.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ThemeSection(current: ThemeMode, onSelect: (ThemeMode) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    var open by rememberSaveable { mutableStateOf(false) }
+    val currentLabel = stringResource(
+        when (current) {
+            ThemeMode.SYSTEM -> R.string.theme_system
+            ThemeMode.LIGHT -> R.string.theme_light
+            ThemeMode.DARK -> R.string.theme_dark
+        },
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        SectionTitle(R.string.theme_section)
+        Surface(
+            onClick = { open = true },
+            shape = MaterialTheme.shapes.medium,
+            color = cs.background,
+            border = BorderStroke(Sizes.border, cs.outline),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                Modifier
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = Space.l, vertical = Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.theme_title), style = MaterialTheme.typography.bodyLarge)
+                    Text(currentLabel, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                }
+                Icon(painterResource(R.drawable.ic_chevron_down), contentDescription = null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+    if (open) {
+        MowazzeSheet(stringResource(R.string.theme_title), onDismiss = { open = false }) {
+            val pick = { mode: ThemeMode ->
+                open = false
+                onSelect(mode)
+            }
+            LevelGroup {
+                LevelOption(
+                    selected = current == ThemeMode.SYSTEM, enabled = true,
+                    title = stringResource(R.string.theme_system), subtitle = stringResource(R.string.language_system_desc),
+                    onSelect = { pick(ThemeMode.SYSTEM) },
+                )
+                LevelOption(
+                    selected = current == ThemeMode.LIGHT, enabled = true,
+                    title = stringResource(R.string.theme_light), subtitle = "",
+                    onSelect = { pick(ThemeMode.LIGHT) },
+                )
+                LevelOption(
+                    selected = current == ThemeMode.DARK, enabled = true,
+                    title = stringResource(R.string.theme_dark), subtitle = "",
+                    onSelect = { pick(ThemeMode.DARK) },
+                )
+            }
         }
     }
 }
@@ -370,7 +438,13 @@ private fun PermissionsSection(
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    stringResource(if (level == PermissionLevel.SHIZUKU) R.string.level_desc_shizuku else R.string.level_desc_noroot),
+                    stringResource(
+                        when (level) {
+                            PermissionLevel.ROOT -> R.string.level_root_sub
+                            PermissionLevel.SHIZUKU -> R.string.level_desc_shizuku
+                            else -> R.string.level_desc_noroot
+                        },
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant,
                 )
@@ -498,7 +572,12 @@ private fun QuotaSheet(
 }
 
 @Composable
-private fun NotificationsSection(notifyNewDevice: Boolean, alertQuota80: Boolean) {
+private fun NotificationsSection(
+    notifyNewDevice: Boolean,
+    alertQuota80: Boolean,
+    autoStopOnQuota: Boolean,
+    hasQuota: Boolean,
+) {
     val context = LocalContext.current
     val app = context.applicationContext as MowazzeApp
     val snackbar = LocalSnackbar.current
@@ -506,6 +585,8 @@ private fun NotificationsSection(notifyNewDevice: Boolean, alertQuota80: Boolean
     var systemAllows by remember { mutableStateOf(true) }
     val alertOnMessage = stringResource(R.string.toast_alert_on)
     val alertOffMessage = stringResource(R.string.toast_alert_off)
+    val autoStopOnMsg = stringResource(R.string.toast_auto_stop_on)
+    val autoStopOffMsg = stringResource(R.string.toast_auto_stop_off)
 
     LifecycleResumeEffect(context) {
         systemAllows = NotificationManagerCompat.from(context).areNotificationsEnabled()
@@ -528,6 +609,17 @@ private fun NotificationsSection(notifyNewDevice: Boolean, alertQuota80: Boolean
                 snackbar.show(if (enabled) alertOnMessage else alertOffMessage)
             },
         )
+        if (hasQuota) {
+            SwitchRow(
+                title = stringResource(R.string.auto_stop_quota),
+                subtitle = stringResource(R.string.auto_stop_quota_desc),
+                checked = autoStopOnQuota,
+                onChange = { enabled ->
+                    app.shareRepository.setAutoStopOnQuota(enabled)
+                    snackbar.show(if (enabled) autoStopOnMsg else autoStopOffMsg)
+                },
+            )
+        }
         if (!systemAllows) {
             Text(
                 stringResource(R.string.notif_blocked),

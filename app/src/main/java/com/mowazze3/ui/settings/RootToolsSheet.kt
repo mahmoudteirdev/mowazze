@@ -3,6 +3,7 @@ package com.mowazze3.ui.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,9 +42,10 @@ import com.mowazze3.R
 import com.mowazze3.data.root.RootNetworkManager
 import com.mowazze3.domain.AppSettings
 import com.mowazze3.ui.components.ButtonKind
-import com.mowazze3.ui.components.LocalSnackbar
 import com.mowazze3.ui.components.MowazzeButton
 import com.mowazze3.ui.components.MowazzeSheet
+import com.mowazze3.ui.components.MowazzeSnackbarHost
+import com.mowazze3.ui.components.SnackbarController
 import com.mowazze3.ui.components.SwitchRow
 import com.mowazze3.ui.theme.MowazzeTheme
 import com.mowazze3.ui.theme.Sizes
@@ -57,19 +59,27 @@ fun RootToolsSheet(
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as MowazzeApp
-    val snackbar = LocalSnackbar.current
+    // Sheet sits in a modal window over the main app, so messages stay inside the sheet.
+    val snackbar = remember { SnackbarController() }
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
 
     var isRooted by remember { mutableStateOf<Boolean?>(null) }
+    var wifiInterface by remember { mutableStateOf("wlan0") }
     var currentMacAddress by remember { mutableStateOf<String?>(null) }
     var inputMac by rememberSaveable { mutableStateOf("") }
+    var customTtlInput by rememberSaveable(settings.ttlValue) {
+        val v = settings.ttlValue
+        mutableStateOf(if (v != null && v !in listOf(64, 65, 128)) v.toString() else "")
+    }
     var isCheckingRoot by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
         val rootOk = RootNetworkManager.isRootAvailable()
         isRooted = rootOk
-        val mac = RootNetworkManager.getMac("wlan0")
+        val iface = if (rootOk) RootNetworkManager.detectWifiInterface() else "wlan0"
+        wifiInterface = iface
+        val mac = if (rootOk) RootNetworkManager.getMac(iface) else null
         currentMacAddress = mac
         if (inputMac.isEmpty()) {
             inputMac = mac.orEmpty()
@@ -141,9 +151,13 @@ fun RootToolsSheet(
                         .heightIn(min = 48.dp)
                         .clickable {
                             scope.launch {
-                                app.settingsStore.setTtlValue(ttl)
-                                RootNetworkManager.applyTtl(ttl)
-                                snackbar.show(context.getString(R.string.toast_ttl_applied))
+                                val applied = RootNetworkManager.applyTtl(ttl)
+                                if (applied) {
+                                    app.settingsStore.setTtlValue(ttl)
+                                    snackbar.show(context.getString(R.string.toast_ttl_applied))
+                                } else {
+                                    snackbar.show(context.getString(R.string.toast_root_required))
+                                }
                             }
                         }
                         .padding(horizontal = Space.s, vertical = Space.xs),
@@ -164,6 +178,46 @@ fun RootToolsSheet(
                     )
                 }
             }
+
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = Space.xs),
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = customTtlInput,
+                    onValueChange = { text ->
+                        customTtlInput = text.filter { it.isDigit() }.take(3)
+                    },
+                    label = { Text(stringResource(R.string.ttl_custom)) },
+                    placeholder = { Text(stringResource(R.string.ttl_custom_hint)) },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                MowazzeButton(
+                    text = stringResource(R.string.ttl_apply_custom),
+                    onClick = {
+                        val parsed = customTtlInput.toIntOrNull()
+                        if (parsed == null || parsed !in 1..255) {
+                            snackbar.show(context.getString(R.string.toast_ttl_invalid))
+                        } else {
+                            scope.launch {
+                                val applied = RootNetworkManager.applyTtl(parsed)
+                                if (applied) {
+                                    app.settingsStore.setTtlValue(parsed)
+                                    snackbar.show(context.getString(R.string.toast_ttl_applied))
+                                } else {
+                                    snackbar.show(context.getString(R.string.toast_root_required))
+                                }
+                            }
+                        }
+                    },
+                    kind = ButtonKind.Secondary,
+                )
+            }
         }
 
         HorizontalDivider(Modifier.padding(vertical = Space.s), color = cs.outline.copy(alpha = 0.5f))
@@ -175,13 +229,17 @@ fun RootToolsSheet(
             checked = settings.vpnTethering,
             onChange = { enabled ->
                 scope.launch {
-                    app.settingsStore.setVpnTethering(enabled)
-                    RootNetworkManager.applyVpnTethering(enabled)
-                    snackbar.show(
-                        context.getString(
-                            if (enabled) R.string.toast_vpn_tethering_enabled else R.string.toast_vpn_tethering_disabled,
-                        ),
-                    )
+                    val ok = RootNetworkManager.applyVpnTethering(enabled)
+                    if (ok) {
+                        app.settingsStore.setVpnTethering(enabled)
+                        snackbar.show(
+                            context.getString(
+                                if (enabled) R.string.toast_vpn_tethering_enabled else R.string.toast_vpn_tethering_disabled,
+                            ),
+                        )
+                    } else {
+                        snackbar.show(context.getString(R.string.toast_root_required))
+                    }
                 }
             },
         )
@@ -195,13 +253,17 @@ fun RootToolsSheet(
             checked = settings.adBlockDns,
             onChange = { enabled ->
                 scope.launch {
-                    app.settingsStore.setAdBlockDns(enabled)
-                    RootNetworkManager.applyAdBlock(enabled)
-                    snackbar.show(
-                        context.getString(
-                            if (enabled) R.string.toast_adblock_enabled else R.string.toast_adblock_disabled,
-                        ),
-                    )
+                    val ok = RootNetworkManager.applyAdBlock(enabled)
+                    if (ok) {
+                        app.settingsStore.setAdBlockDns(enabled)
+                        snackbar.show(
+                            context.getString(
+                                if (enabled) R.string.toast_adblock_enabled else R.string.toast_adblock_disabled,
+                            ),
+                        )
+                    } else {
+                        snackbar.show(context.getString(R.string.toast_root_required))
+                    }
                 }
             },
         )
@@ -253,14 +315,18 @@ fun RootToolsSheet(
                 MowazzeButton(
                     text = stringResource(R.string.apply_mac),
                     onClick = {
-                        scope.launch {
-                            val success = RootNetworkManager.changeMac("wlan0", inputMac)
-                            if (success) {
-                                app.settingsStore.setCustomMac(inputMac)
-                                currentMacAddress = RootNetworkManager.getMac("wlan0") ?: inputMac
-                                snackbar.show(context.getString(R.string.toast_mac_changed))
-                            } else {
-                                snackbar.show(context.getString(R.string.toast_mac_invalid))
+                        if (!RootNetworkManager.isValidMac(inputMac)) {
+                            snackbar.show(context.getString(R.string.toast_mac_invalid))
+                        } else {
+                            scope.launch {
+                                val success = RootNetworkManager.changeMac(wifiInterface, inputMac)
+                                if (success) {
+                                    app.settingsStore.setCustomMac(inputMac)
+                                    currentMacAddress = RootNetworkManager.getMac(wifiInterface) ?: inputMac
+                                    snackbar.show(context.getString(R.string.toast_mac_changed))
+                                } else {
+                                    snackbar.show(context.getString(R.string.toast_root_required))
+                                }
                             }
                         }
                     },
@@ -273,12 +339,14 @@ fun RootToolsSheet(
                     text = stringResource(R.string.restore_original_mac),
                     onClick = {
                         scope.launch {
-                            val success = RootNetworkManager.restoreOriginalMac("wlan0")
+                            val success = RootNetworkManager.restoreOriginalMac(wifiInterface)
                             if (success) {
                                 app.settingsStore.setCustomMac(null)
-                                currentMacAddress = RootNetworkManager.getMac("wlan0")
+                                currentMacAddress = RootNetworkManager.getMac(wifiInterface)
                                 inputMac = currentMacAddress.orEmpty()
                                 snackbar.show(context.getString(R.string.toast_mac_restored))
+                            } else {
+                                snackbar.show(context.getString(R.string.toast_root_required))
                             }
                         }
                     },
@@ -296,5 +364,9 @@ fun RootToolsSheet(
                 .padding(top = Space.m),
             kind = ButtonKind.Secondary,
         )
+
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+            MowazzeSnackbarHost(snackbar)
+        }
     }
 }

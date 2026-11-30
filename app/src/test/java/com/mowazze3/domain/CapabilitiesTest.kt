@@ -6,12 +6,23 @@ import org.junit.Test
 
 class CapabilitiesTest {
     @Test
-    fun `no level claims what no engine really does`() {
-        PermissionLevel.entries.forEach { level ->
-            assertFalse("$level block", level.capabilities().blockClient)
-            assertFalse("$level limit", level.capabilities().limitSpeed)
-            assertFalse("$level per-device usage", level.capabilities().perClientUsage)
-        }
+    fun `root exposes kernel blocking, speed limits, and ttl while shizuku does not`() {
+        val root = PermissionLevel.ROOT.capabilities()
+        assertTrue(root.blockClient)
+        assertTrue(root.limitSpeed)
+        assertTrue(root.setTtl)
+
+        val shizuku = PermissionLevel.SHIZUKU.capabilities()
+        assertFalse(shizuku.blockClient)
+        assertFalse(shizuku.limitSpeed)
+        assertFalse(shizuku.perClientUsage)
+        assertFalse(shizuku.setTtl)
+
+        val noRoot = PermissionLevel.NO_ROOT.capabilities()
+        assertFalse(noRoot.blockClient)
+        assertFalse(noRoot.limitSpeed)
+        assertTrue(noRoot.perClientUsage)
+        assertFalse(noRoot.setTtl)
     }
 
     @Test

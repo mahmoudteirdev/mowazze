@@ -79,7 +79,7 @@ fun DeviceRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    client.ip,
+                    client.ip.ifBlank { client.id },
                     style = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, textDirection = TextDirection.Ltr),
                     color = cs.onSurfaceVariant,
                 )
@@ -95,11 +95,26 @@ fun DeviceRow(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     )
                 }
-            } else if (showUsage) {
-                Text(
-                    formatBytes(client.usageBytesToday),
-                    style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, textDirection = TextDirection.Ltr),
-                )
+            } else {
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (showUsage) {
+                        Text(
+                            formatBytes(client.usageBytesToday),
+                            style = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, textDirection = TextDirection.Ltr),
+                        )
+                    }
+                    if (client.speedLimit != null) {
+                        Surface(color = cs.primaryContainer, contentColor = cs.onPrimaryContainer, shape = RoundedCornerShape(8.dp)) {
+                            Text(
+                                stringResource(R.string.speed_limit_chip, client.speedLimit),
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
             }
             trailing?.invoke()
         }

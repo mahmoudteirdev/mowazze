@@ -284,4 +284,26 @@
     <string name="toast_mac_invalid">Invalid MAC address format</string>
     <string name="root_not_detected_title">Root Not Detected</string>
     <string name="root_not_detected_desc">These features require root access (Magisk / KernelSU / APatch) with su binary.</string>
+    <!-- Quota 100%, Theme, Tile, & Proxy Extras -->
+    <string name="alert_100" formatted="false">Daily data quota reached 100%</string>
+    <string name="auto_stop_quota">Auto-stop at 100% quota</string>
+    <string name="auto_stop_quota_desc">Stops sharing automatically when daily limit is reached</string>
+    <string name="toast_auto_stop_on">Sharing will auto-stop at 100%</string>
+    <string name="toast_auto_stop_off">Auto-stop at 100% disabled</string>
+    <string name="theme_section">Appearance</string>
+    <string name="theme_title">App theme</string>
+    <string name="theme_system">System default</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="copy_pac">Copy PAC URL</string>
+    <string name="toast_pac_copied">PAC auto-config URL copied</string>
+    <string name="toast_proxy_copied_port">Proxy copied (192.168.49.1:%1$d)</string>
+    <string name="proxy_step_3_port">3. Enter Host: 192.168.49.1 and Port: %1$d</string>
+    <string name="proxy_hint_port">For computers or if internet does not open: set proxy to 192.168.49.1 port %1$d</string>
+    <string name="speed_limit_chip">Cap %1$s</string>
+    <string name="tile_label">Mowazze</string>
+    <string name="tile_active">%1$d connected</string>
+    <string name="ttl_custom_hint">Enter TTL (1–255)</string>
+    <string name="ttl_apply_custom">Apply</string>
+    <string name="toast_ttl_invalid">Enter a valid TTL between 1 and 255</string>
 </resources>

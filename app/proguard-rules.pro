@@ -15,6 +15,11 @@
 # Preserve Proxy Server
 -keep class com.mowazze3.data.proxy.** { *; }
 
+# Preserve RootTetherHelper entry point invoked via app_process
+-keep class com.mowazze3.data.root.RootTetherHelper {
+    public static void main(java.lang.String[]);
+}
+
 # Preserve dynamic proxy interfaces and system AIDL descriptors
 -keep interface android.net.IIntResultListener { *; }
 -keep class * implements android.os.IInterface { *; }

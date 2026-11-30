@@ -111,15 +111,31 @@ fun HomeScreen(onOpenDevices: () -> Unit, onOpenSettings: () -> Unit, onChangeLe
     }
 
     val context = LocalContext.current
-    val notificationsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        // Sharing works either way; a refusal only means no system notifications.
+    val notificationsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        // Sharing starts after runtime permission prompt resolves.
         repository.start()
     }
-    val start = {
-        val askFirst = Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        if (askFirst) notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) else repository.start()
+    val startForLevel: (PermissionLevel?) -> Unit = { targetLevel ->
+        val missing = buildList {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (targetLevel == PermissionLevel.NO_ROOT || targetLevel == null) {
+                val p2pPerm = if (Build.VERSION.SDK_INT >= 33) {
+                    Manifest.permission.NEARBY_WIFI_DEVICES
+                } else {
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                }
+                if (ContextCompat.checkSelfPermission(context, p2pPerm) != PackageManager.PERMISSION_GRANTED) {
+                    add(p2pPerm)
+                }
+            }
+        }
+        if (missing.isNotEmpty()) notificationsLauncher.launch(missing.toTypedArray()) else repository.start()
     }
+    val start = { startForLevel(settings.level) }
 
     val current = state
     if (current is ShareState.Failed) {
@@ -154,11 +170,18 @@ fun HomeScreen(onOpenDevices: () -> Unit, onOpenSettings: () -> Unit, onChangeLe
             )
             if (settings.level == PermissionLevel.NO_ROOT) {
                 val snackbar = LocalSnackbar.current
-                val proxyCopiedMsg = stringResource(R.string.toast_proxy_copied)
+                val proxyPort = app.proxyPort
+                val proxyCopiedMsg = stringResource(R.string.toast_proxy_copied_port, proxyPort)
+                val pacCopiedMsg = stringResource(R.string.toast_pac_copied)
                 ProxyInstructionsCard(
+                    proxyPort = proxyPort,
                     onCopyProxy = {
-                        context.copyToClipboard("Proxy", "192.168.49.1:8245")
+                        context.copyToClipboard("Proxy", "192.168.49.1:$proxyPort")
                         snackbar.show(proxyCopiedMsg)
+                    },
+                    onCopyPac = {
+                        context.copyToClipboard("PAC", "http://192.168.49.1:$proxyPort/proxy.pac")
+                        snackbar.show(pacCopiedMsg)
                     },
                 )
             }
@@ -169,7 +192,7 @@ fun HomeScreen(onOpenDevices: () -> Unit, onOpenSettings: () -> Unit, onChangeLe
                         repository.stop()
                         scope.launch {
                             app.settingsStore.setLevel(PermissionLevel.NO_ROOT)
-                            start()
+                            startForLevel(PermissionLevel.NO_ROOT)
                         }
                     },
                     onOpenWifi = { context.openWifiPanel() },
@@ -188,6 +211,7 @@ fun HomeScreen(onOpenDevices: () -> Unit, onOpenSettings: () -> Unit, onChangeLe
         ManualConnectSheet(
             network = network,
             isNoRoot = settings.level == PermissionLevel.NO_ROOT,
+            proxyPort = app.proxyPort,
             onDismiss = { showManual = false },
         )
     }
@@ -580,7 +604,11 @@ private fun OtherReasons(current: FailReason) {
 }
 
 @Composable
-private fun ProxyInstructionsCard(onCopyProxy: () -> Unit) {
+private fun ProxyInstructionsCard(
+    proxyPort: Int,
+    onCopyProxy: () -> Unit,
+    onCopyPac: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -631,7 +659,7 @@ private fun ProxyInstructionsCard(onCopyProxy: () -> Unit) {
                         color = cs.onSurface,
                     )
                     Text(
-                        stringResource(R.string.proxy_step_3),
+                        stringResource(R.string.proxy_step_3_port, proxyPort),
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.primary,
                         fontWeight = FontWeight.Bold,
@@ -650,7 +678,7 @@ private fun ProxyInstructionsCard(onCopyProxy: () -> Unit) {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        stringResource(R.string.proxy_port) + ": 8245",
+                        stringResource(R.string.proxy_port) + ": $proxyPort",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -661,6 +689,12 @@ private fun ProxyInstructionsCard(onCopyProxy: () -> Unit) {
                     kind = ButtonKind.Secondary,
                 )
             }
+            MowazzeButton(
+                stringResource(R.string.copy_pac),
+                onClick = onCopyPac,
+                modifier = Modifier.fillMaxWidth(),
+                kind = ButtonKind.Text,
+            )
         }
     }
 }

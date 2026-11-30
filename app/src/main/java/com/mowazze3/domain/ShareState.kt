@@ -42,19 +42,20 @@ sealed interface ShareState {
 val ShareState.On.connectedCount: Int get() = clients.count { !it.blocked }
 
 /**
- * What each level can do today. UI reads this. Blocking, speed limits and per-device usage are false
- * everywhere: no engine implements them, and no source for them was found without root (docs/spikes/RESULTS.md).
+ * What each level can actually enforce today. UI reads this.
+ * - [PermissionLevel.ROOT] enforces kernel MAC blocking, bandwidth shaping, and TTL mangling.
+ * - [PermissionLevel.NO_ROOT] tracks per-client bytes through the local proxy repeater.
  */
 data class Capabilities(
     val blockClient: Boolean,
     val limitSpeed: Boolean,
-    val perClientUsage: Boolean,       // verify per level (see spikes)
+    val perClientUsage: Boolean,
     val setTtl: Boolean,
 )
 fun PermissionLevel.capabilities() = when (this) {
-    PermissionLevel.ROOT -> Capabilities(false, false, false, true)
-    PermissionLevel.SHIZUKU -> Capabilities(false, false, false, false)
-    PermissionLevel.NO_ROOT -> Capabilities(false, false, false, false)
+    PermissionLevel.ROOT -> Capabilities(blockClient = true, limitSpeed = true, perClientUsage = false, setTtl = true)
+    PermissionLevel.SHIZUKU -> Capabilities(blockClient = false, limitSpeed = false, perClientUsage = false, setTtl = false)
+    PermissionLevel.NO_ROOT -> Capabilities(blockClient = false, limitSpeed = false, perClientUsage = true, setTtl = false)
 }
 
 /** Without root, blocked actions open the "needs higher permissions" sheet instead of being disabled. */
