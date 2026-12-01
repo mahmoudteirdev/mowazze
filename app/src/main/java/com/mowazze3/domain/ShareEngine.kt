@@ -4,7 +4,7 @@ import kotlinx.coroutines.flow.Flow
 
 sealed interface StartResult {
     data object Started : StartResult
-    data class Failed(val reason: FailReason) : StartResult
+    data class Failed(val reason: FailReason, val detail: String? = null) : StartResult
 }
 
 sealed interface EngineEvent {
@@ -17,7 +17,7 @@ sealed interface EngineEvent {
     ) : EngineEvent
 
     /** Sharing ended without the app asking. A null [reason] means the person turned it off elsewhere. */
-    data class Stopped(val reason: FailReason?) : EngineEvent
+    data class Stopped(val reason: FailReason?, val detail: String? = null) : EngineEvent
 }
 
 /** What the app may do with the hotspot's name and password. */

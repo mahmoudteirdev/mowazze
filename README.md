@@ -8,8 +8,8 @@
   <img src="https://img.shields.io/badge/Jetpack%20Compose-1.7-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Compose" />
   <img src="https://img.shields.io/badge/Shizuku-API%20v23-2B579A?style=for-the-badge" alt="Shizuku" />
   <img src="https://img.shields.io/badge/Root-Magisk%20%7C%20KernelSU%20%7C%20APatch-E53935?style=for-the-badge" alt="Root" />
-  <img src="https://img.shields.io/badge/Tests-105%20Passing-00C853?style=for-the-badge" alt="Tests" />
-  <img src="https://img.shields.io/badge/Release-v1.1.0-0D9488?style=for-the-badge" alt="Release" />
+  <img src="https://img.shields.io/badge/Tests-107%20Passing-00C853?style=for-the-badge" alt="Tests" />
+  <img src="https://img.shields.io/badge/Release-v1.1.1-0D9488?style=for-the-badge" alt="Release" />
   <img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=for-the-badge" alt="License" />
 </p>
 
@@ -31,13 +31,13 @@ Designed to overcome OEM restrictions (such as Samsung devices turning off Wi-Fi
   * Repeats an existing Wi-Fi network over **Wi-Fi Direct (P2P Group)** without disconnecting your phone from Wi-Fi.
   * Embedded coroutine proxy server multiplexing **HTTP/HTTPS `CONNECT`** and **SOCKS5 (RFC 1928)** on port `8245` (with automatic ephemeral fallback if busy).
   * Built-in Proxy Auto-Configuration (PAC) file served at `http://192.168.49.1:8245/proxy.pac` plus one-tap copy cards.
-  * Screen-off resilience via `WifiLock` & `Partial WakeLock` and automatic runtime permission prompting (`NEARBY_WIFI_DEVICES` / `ACCESS_FINE_LOCATION`).
+  * Screen-off resilience via `WifiLock` & `Partial WakeLock`, Wi-Fi/Location/Permission preflight diagnostics, and stabilized P2P group retry & polling.
   * Tracks per-client bytes through the proxy and enforces proxy IP blocking, max concurrent client caps, and token-bucket rate limits.
 * **Shizuku (Privileged Native Tethering):**
   * Direct invocation of Android's private `ITetheringConnector` / `IConnectivityManager` through **Shizuku API v23**, creating a system-level hotspot without root.
   * Accurate read-only credential syncing (`getSoftApConfiguration`) and instant one-tap fallback to Wi-Fi Direct if the OEM blocks Wi-Fi upstream tethering.
 * **Root Mode (`RootShareEngine` & Kernel Tools):**
-  * Dedicated `uid=0` engine launching system tethering via `app_process` (`RootTetherHelper`) with `cmd wifi start-softap` fallback.
+  * Dedicated `uid=0` engine launching system tethering via `app_process` (`RootTetherHelper` with automatic `--as-shell` UID 2000 fallback) and `cmd wifi start-softap` fallback.
   * Real-time interface byte counters (`/sys/class/net/<iface>/statistics/`) and live client discovery via `ip neigh` + DHCP hostname resolution (`dnsmasq.leases`).
   * Isolated custom `iptables` chains (`MOWAZZE_*`) that never clobber existing system or VPN rules:
     * **Carrier Tethering Bypass (TTL & HL):** Preset (`64`, `65`, `128`) or custom (`1–255`) TTL mangling for IPv4 & IPv6.
@@ -127,7 +127,7 @@ com.mowazze3
 # Ensure JAVA_HOME points to JDK 17/21
 $env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-21.0.13.103-hotspot"
 
-# Run all 105 unit tests
+# Run all 107 unit tests
 .\gradlew.bat test
 
 # Build debug APK
@@ -148,7 +148,7 @@ adb install -r app\build\outputs\apk\release\app-release.apk
 
 Download pre-compiled and signed APK packages directly from the [GitHub Releases](https://github.com/mahmoudteirdev/mowazze/releases) page.
 
-* **Latest Release:** `v1.1.0`
+* **Latest Release:** `v1.1.1`
 * **Package Name:** `com.mowazze3`
 * **Signature Scheme:** APK Signature Scheme v2 (Signed & Verified)
 

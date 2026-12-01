@@ -56,6 +56,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
@@ -141,6 +142,7 @@ fun HomeScreen(onOpenDevices: () -> Unit, onOpenSettings: () -> Unit, onChangeLe
     if (current is ShareState.Failed) {
         StartFailedContent(
             reason = current.reason,
+            detail = current.detail,
             onRetry = start,
             onDismiss = repository::stop,
             onChangeLevel = onChangeLevel,
@@ -371,6 +373,14 @@ private fun Context.openWifiPanel() {
     }
 }
 
+private fun Context.openSettingsScreen(action: String) {
+    try {
+        startActivity(Intent(action))
+    } catch (_: ActivityNotFoundException) {
+        startActivity(Intent(Settings.ACTION_SETTINGS))
+    }
+}
+
 /** Design board WifiNoNet: the warning, then the two ways out, each saying what it costs. */
 @Composable
 private fun WifiNotSharedCard(onUseWifiDirect: () -> Unit, onOpenWifi: () -> Unit) {
@@ -494,9 +504,15 @@ private fun DevicesSection(state: ShareState, showUsage: Boolean, onOpenDevices:
     }
 }
 
-/** Replaces the home content while [ShareState.Failed]. Only the Wi-Fi reason has its own designed text. */
+/** Replaces the home content while [ShareState.Failed], showing the reason, quick fix action, and technical detail. */
 @Composable
-private fun StartFailedContent(reason: FailReason, onRetry: () -> Unit, onDismiss: () -> Unit, onChangeLevel: () -> Unit) {
+private fun StartFailedContent(
+    reason: FailReason,
+    detail: String?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    onChangeLevel: () -> Unit,
+) {
     BackHandler(onBack = onDismiss)
     val context = LocalContext.current
     Column(
@@ -506,25 +522,26 @@ private fun StartFailedContent(reason: FailReason, onRetry: () -> Unit, onDismis
             .padding(horizontal = Layout.marginCompact, vertical = Space.l),
         verticalArrangement = Arrangement.spacedBy(Space.l),
     ) {
-        ErrorCard(reason)
+        ErrorCard(reason, detail)
         Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-            if (reason == FailReason.WIFI_CONNECTED) {
-                MowazzeButton(
-                    stringResource(R.string.open_wifi_settings),
-                    { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) },
-                    Modifier.fillMaxWidth(),
-                )
-                MowazzeButton(stringResource(R.string.retry), onRetry, Modifier.fillMaxWidth(), kind = ButtonKind.Secondary)
-            } else if (reason == FailReason.NEEDS_WRITE_SETTINGS) {
-                MowazzeButton(
-                    stringResource(R.string.grant_permission),
-                    {
-                        context.startActivity(
-                            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")),
-                        )
-                    },
-                    Modifier.fillMaxWidth(),
-                )
+            val fixAction: Pair<Int, () -> Unit>? = when (reason) {
+                FailReason.WIFI_CONNECTED -> R.string.open_wifi_settings to { context.openSettingsScreen(Settings.ACTION_WIFI_SETTINGS) }
+                FailReason.WIFI_OFF -> R.string.turn_on_wifi to { context.openWifiPanel() }
+                FailReason.LOCATION_DISABLED -> R.string.open_location_settings to { context.openSettingsScreen(Settings.ACTION_LOCATION_SOURCE_SETTINGS) }
+                FailReason.NEEDS_WIFI_PERMISSIONS -> R.string.open_app_settings to {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")),
+                    )
+                }
+                FailReason.NEEDS_WRITE_SETTINGS -> R.string.grant_permission to {
+                    context.startActivity(
+                        Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}")),
+                    )
+                }
+                else -> null
+            }
+            if (fixAction != null) {
+                MowazzeButton(stringResource(fixAction.first), fixAction.second, Modifier.fillMaxWidth())
                 MowazzeButton(stringResource(R.string.retry), onRetry, Modifier.fillMaxWidth(), kind = ButtonKind.Secondary)
             } else {
                 MowazzeButton(stringResource(R.string.retry), onRetry, Modifier.fillMaxWidth())
@@ -539,6 +556,10 @@ private class FailCopy(@param:StringRes val reason: Int, @param:StringRes val bo
 
 private fun failCopy(reason: FailReason) = when (reason) {
     FailReason.WIFI_CONNECTED -> FailCopy(R.string.fail_reason_wifi, R.string.fail_body_wifi)
+    FailReason.WIFI_OFF -> FailCopy(R.string.fail_reason_wifi_off, R.string.fail_body_wifi_off)
+    FailReason.LOCATION_DISABLED -> FailCopy(R.string.fail_reason_location, R.string.fail_body_location)
+    FailReason.NEEDS_WIFI_PERMISSIONS -> FailCopy(R.string.fail_reason_wifi_perms, R.string.fail_body_wifi_perms)
+    FailReason.ROOT_DENIED -> FailCopy(R.string.fail_reason_root_denied, R.string.fail_body_root_denied)
     FailReason.CARRIER_BLOCKED -> FailCopy(R.string.fail_reason_carrier, R.string.reason_carrier)
     FailReason.UNSUPPORTED -> FailCopy(R.string.fail_reason_unsupported, R.string.reason_unsupported)
     FailReason.SHIZUKU_EXPIRED -> FailCopy(R.string.fail_reason_shizuku, R.string.reason_shizuku_expired)
@@ -550,7 +571,7 @@ private fun failCopy(reason: FailReason) = when (reason) {
 
 /** Border 2 error, errorContainer, radius 16, padding 18, 72dp icon. Announced right away. */
 @Composable
-private fun ErrorCard(reason: FailReason) {
+private fun ErrorCard(reason: FailReason, detail: String?) {
     val cs = MaterialTheme.colorScheme
     val copy = failCopy(reason)
     Surface(
@@ -577,6 +598,33 @@ private fun ErrorCard(reason: FailReason) {
             )
             Text(stringResource(copy.reason), style = MaterialTheme.typography.titleMedium, modifier = Modifier.fillMaxWidth())
             Text(stringResource(copy.body), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.fillMaxWidth())
+            if (!detail.isNullOrBlank()) {
+                Surface(
+                    color = cs.surface.copy(alpha = 0.65f),
+                    contentColor = cs.onSurface,
+                    shape = RoundedCornerShape(Radius.small),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        Modifier.padding(Space.s),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.fail_detail_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                        )
+                        Text(
+                            detail,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                textDirection = TextDirection.Ltr,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
         }
     }
 }

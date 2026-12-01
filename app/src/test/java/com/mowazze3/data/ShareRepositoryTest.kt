@@ -97,8 +97,8 @@ private class TestEngine : ShareEngine {
         check(flow.tryEmit(EngineEvent.Snapshot(clients, hasInternet, downMbps, sessionBytes))) { DROPPED }
     }
 
-    fun emitStopped(reason: FailReason?) {
-        check(flow.tryEmit(EngineEvent.Stopped(reason))) { DROPPED }
+    fun emitStopped(reason: FailReason?, detail: String? = null) {
+        check(flow.tryEmit(EngineEvent.Stopped(reason, detail))) { DROPPED }
     }
 
     private companion object {
@@ -589,5 +589,30 @@ class ShareRepositoryTest {
         assertEquals(setOf(LAPTOP.ip), f.engine.lastBlockedIps)
         assertEquals(mapOf(LAPTOP.ip to 5), f.engine.lastSpeedLimitsByIp)
         assertEquals(3, f.engine.lastMaxDevices)
+    }
+
+    @Test
+    fun `start failure preserves diagnostic detail in ShareState Failed`() = repositoryTest { f ->
+        f.engine.result = StartResult.Failed(FailReason.LOCATION_DISABLED, "WifiP2pManager ERROR (Location off)")
+        f.repository.start()
+        advanceUntilIdle()
+
+        assertEquals(
+            ShareState.Failed(FailReason.LOCATION_DISABLED, "WifiP2pManager ERROR (Location off)"),
+            f.repository.state.value,
+        )
+    }
+
+    @Test
+    fun `stopped event with reason preserves diagnostic detail in ShareState Failed`() = repositoryTest { f ->
+        f.repository.start()
+        advanceUntilIdle()
+        f.engine.emitStopped(FailReason.ROOT_DENIED, "su binary unavailable or access denied")
+        advanceUntilIdle()
+
+        assertEquals(
+            ShareState.Failed(FailReason.ROOT_DENIED, "su binary unavailable or access denied"),
+            f.repository.state.value,
+        )
     }
 }

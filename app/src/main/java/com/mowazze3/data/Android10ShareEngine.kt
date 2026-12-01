@@ -57,20 +57,30 @@ class Android10ShareEngine(context: Context, private val store: SettingsStore) :
         return try {
             val level = store.settings.first().level
             if (level != PermissionLevel.SHIZUKU && !Settings.System.canWrite(context)) {
-                return StartResult.Failed(FailReason.NEEDS_WRITE_SETTINGS)
+                return StartResult.Failed(FailReason.NEEDS_WRITE_SETTINGS, "WRITE_SETTINGS permission not granted")
             }
             HiddenApi.allowAll()
             val code = requestStart(level)
-            if (code == 0) StartResult.Started else StartResult.Failed(tetherFailureReason(code, wifiConnected()))
+            if (code == 0) {
+                StartResult.Started
+            } else {
+                StartResult.Failed(
+                    tetherFailureReason(code, wifiConnected()),
+                    "IConnectivityManager.startTethering returned code $code",
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            StartResult.Failed(failureFrom(e))
+            val cause = (e as? InvocationTargetException)?.targetException ?: e
+            StartResult.Failed(
+                failureFrom(cause),
+                "${cause::class.java.simpleName}: ${cause.message ?: "unexpected error"}",
+            )
         }
     }
 
-    private fun failureFrom(e: Exception): FailReason {
-        val cause = (e as? InvocationTargetException)?.targetException ?: e
+    private fun failureFrom(cause: Throwable): FailReason {
         val level = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         return when {
             cause is SecurityException && !level -> FailReason.NEEDS_WRITE_SETTINGS
@@ -115,7 +125,7 @@ class Android10ShareEngine(context: Context, private val store: SettingsStore) :
                 }
                 // The system reports the interface a moment after the start call succeeds.
                 if (++waitedTicks >= MAX_STARTUP_TICKS) {
-                    emit(EngineEvent.Stopped(FailReason.UNKNOWN))
+                    emit(EngineEvent.Stopped(FailReason.UNKNOWN, "Hotspot interface did not come up within 20s"))
                     return@flow
                 }
             } else {

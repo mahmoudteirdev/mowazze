@@ -9,7 +9,7 @@ import com.mowazze3.R
 import com.mowazze3.domain.Client
 import com.mowazze3.domain.parseNeighbours
 
-private val WIFI_TETHER_IFACE = Regex("^(swlan|softap|ap|wlan1).*")
+private val WIFI_TETHER_IFACE = Regex("^(swlan|softap|ap|wlan[1-9]).*")
 private const val MAC_SUFFIX_LENGTH = 5
 
 /** The Wi-Fi hotspot's interface name, or null if the hotspot is off. Readable at every level tested. */

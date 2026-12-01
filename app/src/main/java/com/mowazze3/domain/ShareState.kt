@@ -5,6 +5,10 @@ enum class PermissionLevel { ROOT, SHIZUKU, NO_ROOT }
 
 enum class FailReason {
     WIFI_CONNECTED,      // designed: "الواي فاي مشغّل"
+    WIFI_OFF,            // Wi-Fi Direct requires Wi-Fi radio turned on
+    LOCATION_DISABLED,   // Wi-Fi Direct requires Location Services enabled
+    NEEDS_WIFI_PERMISSIONS, // Runtime Nearby Wi-Fi / Location permission denied
+    ROOT_DENIED,         // su binary unavailable or superuser prompt denied
     CARRIER_BLOCKED,     // text only (other reasons list)
     UNSUPPORTED,         // text only
     SHIZUKU_EXPIRED,     // text only
@@ -35,7 +39,7 @@ sealed interface ShareState {
         val hasInternet: Boolean,                     // false -> "المشاركة شغّالة بدون إنترنت" banner, speed "—"
         val downMbps: Float?,
     ) : ShareState
-    data class Failed(val reason: FailReason) : ShareState
+    data class Failed(val reason: FailReason, val detail: String? = null) : ShareState
 }
 
 /** Blocked devices are listed with a badge, but they don't count as connected. */

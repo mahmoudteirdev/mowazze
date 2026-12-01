@@ -16,6 +16,7 @@ import com.mowazze3.domain.NetworkConfig
 import com.mowazze3.domain.NetworkControl
 import com.mowazze3.domain.ShareEngine
 import com.mowazze3.domain.StartResult
+import com.mowazze3.domain.defaultNetwork
 import com.mowazze3.domain.megabitsPerSecond
 import com.mowazze3.domain.tetherFailureReason
 import com.mowazze3.domain.tetherHasUpstream
@@ -27,10 +28,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
 /**
- * Native Wi-Fi hotspot engine running with uid=0 root privileges.
- * Starts/stops system tethering via [RootTetherHelper] (`app_process` under `su`) with `cmd wifi` fallback,
- * reads real byte counters from `/sys/class/net/$iface/statistics/`, discovers connected clients via `ip neigh`
- * + DHCP lease tables (with device hostnames), and supports kernel iptables blocking & rate limits.
+ * Native Wi-Fi hotspot engine running with root privileges.
+ * Starts/stops system tethering via [RootTetherHelper] (trying uid=0 `"android"` then `--as-shell` uid=2000),
+ * with `cmd wifi start-softap` fallback on Android 11+.
  */
 class RootShareEngine(context: Context) : ShareEngine {
     private val context = context.applicationContext
@@ -42,39 +42,77 @@ class RootShareEngine(context: Context) : ShareEngine {
 
     override suspend fun start(config: NetworkConfig?): StartResult = withContext(Dispatchers.IO) {
         if (!RootNetworkManager.isRootAvailable()) {
-            return@withContext StartResult.Failed(FailReason.UNKNOWN)
+            return@withContext StartResult.Failed(
+                FailReason.ROOT_DENIED,
+                "Root binary (su) denied or unavailable. Grant superuser access in Magisk / KernelSU / APatch.",
+            )
         }
 
-        val helperResult = runHelper("start")
-        val codeLine = helperResult.output.lineSequence().firstOrNull { it.startsWith("RESULT=") }
-        if (helperResult.success && codeLine != null) {
-            val code = codeLine.substringAfter("=").trim().toIntOrNull() ?: -1
-            if (code == 0) {
-                return@withContext StartResult.Started
-            }
-            return@withContext StartResult.Failed(tetherFailureReason(code, wifiConnected()))
+        // Try direct uid=0 helper ("android"), then uid=2000 shell helper ("com.android.shell")
+        val primary = runHelper("start")
+        val primaryCode = parseResultCode(primary)
+        if (primary.success && primaryCode == 0) {
+            return@withContext StartResult.Started
         }
 
-        // Fallback on Android 11+ if app_process is blocked by an OEM SELinux domain:
-        if (Build.VERSION.SDK_INT >= 30 && config != null && config.ssid.isNotBlank()) {
-            val safeSsid = shellSingleQuote(config.ssid)
-            val safePass = shellSingleQuote(config.password)
-            val cmd = if (config.password.length >= 8) {
+        val shellRes = runHelper("--as-shell start")
+        val shellCode = parseResultCode(shellRes)
+        if (shellRes.success && shellCode == 0) {
+            return@withContext StartResult.Started
+        }
+
+        val reportedCode = shellCode ?: primaryCode
+        if (reportedCode != null && reportedCode != -1) {
+            return@withContext StartResult.Failed(
+                tetherFailureReason(reportedCode, wifiConnected()),
+                "Tethering error code $reportedCode",
+            )
+        }
+
+        // Fallback on Android 11+ if app_process cannot talk to TetheringService on this OEM ROM:
+        var cmdError = ""
+        if (Build.VERSION.SDK_INT >= 30) {
+            val effective = config?.takeIf { it.ssid.isNotBlank() } ?: defaultNetwork()
+            val safeSsid = shellSingleQuote(effective.ssid)
+            val safePass = shellSingleQuote(effective.password)
+            val cmd = if (effective.password.length >= 8) {
                 "cmd wifi start-softap $safeSsid wpa2 $safePass"
             } else {
                 "cmd wifi start-softap $safeSsid open"
             }
             val cmdRes = RootNetworkManager.runSuCommand(cmd)
             if (cmdRes.success) return@withContext StartResult.Started
+            cmdError = (cmdRes.error + " " + cmdRes.output).trim()
         }
 
-        StartResult.Failed(FailReason.UNKNOWN)
+        val helperErr = (shellRes.error + " " + primary.error).trim().take(160)
+        StartResult.Failed(
+            FailReason.UNKNOWN,
+            buildString {
+                if (helperErr.isNotEmpty()) append("helper: $helperErr")
+                if (cmdError.isNotEmpty()) {
+                    if (isNotEmpty()) append(" | ")
+                    append("cmd wifi: ${cmdError.take(120)}")
+                }
+                if (isEmpty()) append("Root hotspot start returned no error details")
+            },
+        )
     }
+
+    private fun parseResultCode(res: RootNetworkManager.CommandResult): Int? =
+        res.output.lineSequence()
+            .firstOrNull { it.startsWith("RESULT=") }
+            ?.substringAfter("=")
+            ?.trim()
+            ?.toIntOrNull()
 
     override suspend fun stop() = withContext(Dispatchers.IO) {
         val res = runHelper("stop")
-        if (!res.success && Build.VERSION.SDK_INT >= 30) {
-            RootNetworkManager.runSuCommand("cmd wifi stop-softap")
+        if (!res.success) {
+            val shellRes = runHelper("--as-shell stop")
+            if (!shellRes.success && Build.VERSION.SDK_INT >= 30) {
+                RootNetworkManager.runSuCommand("cmd wifi stop-softap")
+            }
         }
         Unit
     }
@@ -92,7 +130,7 @@ class RootShareEngine(context: Context) : ShareEngine {
     }
 
     override suspend fun readNetwork(): NetworkConfig? = withContext(Dispatchers.IO) {
-        val res = runHelper("read")
+        val res = runHelper("read").let { if (it.success) it else runHelper("--as-shell read") }
         val line = res.output.lineSequence().firstOrNull { it.startsWith("CONFIG=") } ?: return@withContext null
         val parts = line.removePrefix("CONFIG=").split("\t")
         if (parts.size < 2) return@withContext null
@@ -118,7 +156,7 @@ class RootShareEngine(context: Context) : ShareEngine {
                     return@flow
                 }
                 if (++waitedTicks >= MAX_STARTUP_TICKS) {
-                    emit(EngineEvent.Stopped(FailReason.UNKNOWN))
+                    emit(EngineEvent.Stopped(FailReason.UNKNOWN, "Hotspot interface did not come up within 20s"))
                     return@flow
                 }
             } else {
@@ -197,10 +235,10 @@ class RootShareEngine(context: Context) : ShareEngine {
         }
     }
 
-    private fun runHelper(action: String): RootNetworkManager.CommandResult {
+    private fun runHelper(args: String): RootNetworkManager.CommandResult {
         val apkPath = shellSingleQuote(context.packageCodePath)
         val className = RootTetherHelper::class.java.name
-        return RootNetworkManager.runSuCommand("CLASSPATH=$apkPath /system/bin/app_process /system/bin $className $action")
+        return RootNetworkManager.runSuCommand("CLASSPATH=$apkPath /system/bin/app_process /system/bin $className $args")
     }
 
     private fun wifiConnected(): Boolean {

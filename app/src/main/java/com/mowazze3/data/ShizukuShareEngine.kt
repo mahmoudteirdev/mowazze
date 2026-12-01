@@ -2,6 +2,8 @@ package com.mowazze3.data
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.SoftApConfiguration
 import android.os.Binder
 import android.os.IBinder
@@ -58,16 +60,32 @@ class ShizukuShareEngine(context: Context, private val store: SettingsStore) : S
     }
 
     override suspend fun start(config: NetworkConfig?): StartResult {
-        if (store.settings.first().level != PermissionLevel.SHIZUKU) return StartResult.Failed(FailReason.UNSUPPORTED)
-        if (!shizukuReady()) return StartResult.Failed(FailReason.SHIZUKU_EXPIRED)
+        if (store.settings.first().level != PermissionLevel.SHIZUKU) {
+            return StartResult.Failed(FailReason.UNSUPPORTED, "Permission level is not Shizuku")
+        }
+        if (!shizukuReady()) {
+            return StartResult.Failed(FailReason.SHIZUKU_EXPIRED, "Shizuku binder not ready or permission denied")
+        }
         return try {
             val code = callConnector("startTethering")
-            if (code == 0) StartResult.Started else StartResult.Failed(com.mowazze3.domain.tetherFailureReason(code, wifiConnected = false))
+            if (code == 0) {
+                StartResult.Started
+            } else {
+                StartResult.Failed(
+                    com.mowazze3.domain.tetherFailureReason(code, wifiConnected = wifiConnected()),
+                    "TetheringManager.startTethering returned code $code",
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             val cause = (e as? InvocationTargetException)?.targetException ?: e
-            StartResult.Failed(if (cause is SecurityException || cause is IllegalStateException) FailReason.SHIZUKU_EXPIRED else FailReason.UNKNOWN)
+            val reason = if (cause is SecurityException || cause is IllegalStateException) {
+                FailReason.SHIZUKU_EXPIRED
+            } else {
+                FailReason.UNKNOWN
+            }
+            StartResult.Failed(reason, "${cause::class.java.simpleName}: ${cause.message ?: "unexpected error"}")
         }
     }
 
@@ -101,7 +119,7 @@ class ShizukuShareEngine(context: Context, private val store: SettingsStore) : S
                     return@flow
                 }
                 if (++waitedTicks >= MAX_STARTUP_TICKS) {
-                    emit(EngineEvent.Stopped(FailReason.UNKNOWN))
+                    emit(EngineEvent.Stopped(FailReason.UNKNOWN, "Hotspot interface did not come up within 20s"))
                     return@flow
                 }
             } else {
@@ -198,6 +216,12 @@ class ShizukuShareEngine(context: Context, private val store: SettingsStore) : S
                 else -> null
             }
         }
+    }
+
+    private fun wifiConnected(): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        return manager?.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     }
 
     private companion object {

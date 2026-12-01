@@ -312,7 +312,7 @@ class ShareRepository(
         return when (result) {
             StartResult.Started -> true
             is StartResult.Failed -> {
-                _state.value = ShareState.Failed(result.reason)
+                _state.value = ShareState.Failed(result.reason, result.detail)
                 false
             }
             null -> {
@@ -331,7 +331,7 @@ class ShareRepository(
         }
         is EngineEvent.Stopped -> {
             clients = emptyList()
-            _state.value = event.reason?.let(ShareState::Failed) ?: ShareState.Off
+            _state.value = event.reason?.let { ShareState.Failed(it, event.detail) } ?: ShareState.Off
             persistUsage()
             false
         }

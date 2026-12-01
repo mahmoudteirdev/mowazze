@@ -309,4 +309,16 @@
     <string name="ttl_custom_hint">أدخل قيمة من 1 إلى 255</string>
     <string name="ttl_apply_custom">تطبيق</string>
     <string name="toast_ttl_invalid">أدخل رقماً صحيحاً بين 1 و 255</string>
+    <string name="fail_reason_wifi_off">السبب: الواي فاي مطفّى</string>
+    <string name="fail_body_wifi_off">وضع بدون روت بيحتاج الواي فاي يكون شغّال لإنشاء شبكة المشاركة المباشرة.</string>
+    <string name="turn_on_wifi">تشغيل الواي فاي</string>
+    <string name="fail_reason_location">السبب: خدمة الموقع (GPS) مطفّاة</string>
+    <string name="fail_body_location">أندرويد وسامسونج بيمنعوا تشغيل شبكة Wi-Fi Direct إذا كان زر الموقع مطفّي. فعّل الموقع مؤقتاً ثم جرّب من جديد.</string>
+    <string name="open_location_settings">فتح إعدادات الموقع</string>
+    <string name="fail_reason_wifi_perms">السبب: إذن الأجهزة القريبة أو الموقع مفقود</string>
+    <string name="fail_body_wifi_perms">بدون هذا الإذن لا يستطيع التطبيق إنشاء شبكة Wi-Fi Direct. امنح الإذن للتطبيق ثم جرّب من جديد.</string>
+    <string name="open_app_settings">فتح أذونات التطبيق</string>
+    <string name="fail_reason_root_denied">السبب: صلاحية الروت غير ممنوحة</string>
+    <string name="fail_body_root_denied">تأكد من منح موزّع صلاحية الروت في Magisk أو KernelSU أو APatch، أو بدّل لوضع آخر.</string>
+    <string name="fail_detail_label">التفاصيل التقنية:</string>
 </resources>

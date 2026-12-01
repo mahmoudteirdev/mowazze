@@ -306,4 +306,16 @@
     <string name="ttl_custom_hint">Enter TTL (1–255)</string>
     <string name="ttl_apply_custom">Apply</string>
     <string name="toast_ttl_invalid">Enter a valid TTL between 1 and 255</string>
+    <string name="fail_reason_wifi_off">Reason: Wi-Fi is turned off</string>
+    <string name="fail_body_wifi_off">No-Root mode requires Wi-Fi to be turned on to create the Wi-Fi Direct group.</string>
+    <string name="turn_on_wifi">Turn on Wi-Fi</string>
+    <string name="fail_reason_location">Reason: Location services are off</string>
+    <string name="fail_body_location">Android requires Location services to be enabled before starting Wi-Fi Direct. Turn Location on, then try again.</string>
+    <string name="open_location_settings">Open Location Settings</string>
+    <string name="fail_reason_wifi_perms">Reason: Missing nearby Wi-Fi or location permission</string>
+    <string name="fail_body_wifi_perms">Without this permission, Mowazze cannot create a Wi-Fi Direct hotspot. Grant it in App Settings and try again.</string>
+    <string name="open_app_settings">Open App Settings</string>
+    <string name="fail_reason_root_denied">Reason: Root access denied or unavailable</string>
+    <string name="fail_body_root_denied">Grant root access to Mowazze in Magisk, KernelSU, or APatch, or switch to another mode.</string>
+    <string name="fail_detail_label">Technical detail:</string>
 </resources>

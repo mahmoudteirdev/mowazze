@@ -1,7 +1,10 @@
 package com.mowazze3.data
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pDevice
@@ -12,6 +15,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import com.mowazze3.data.proxy.MowazzeProxyServer
 import com.mowazze3.domain.Client
 import com.mowazze3.domain.ClientKind
@@ -38,6 +43,8 @@ import kotlinx.coroutines.withContext
 private const val TAG = "WifiDirectShareEngine"
 private const val POLL_MILLIS = 2_000L
 private const val DEFAULT_PROXY_PORT = 8245
+private const val GROUP_POLL_ATTEMPTS = 12
+private const val GROUP_POLL_DELAY_MS = 250L
 
 /**
  * Wi-Fi Direct (P2P) + Embedded HTTP/SOCKS5 Proxy sharing engine.
@@ -58,6 +65,7 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
     private val p2pManager = context.getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
     private val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
 
     private var channel: WifiP2pManager.Channel? = null
     private var proxyServer: MowazzeProxyServer? = null
@@ -67,6 +75,11 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
 
     val activeProxyPort: Int get() = proxyServer?.actualPort ?: DEFAULT_PROXY_PORT
 
+    private sealed interface GroupCreateResult {
+        data object Success : GroupCreateResult
+        data class Failure(val code: Int, val note: String? = null) : GroupCreateResult
+    }
+
     private fun ensureChannel(): WifiP2pManager.Channel? {
         val manager = p2pManager ?: return null
         if (channel == null) {
@@ -75,33 +88,93 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
         return channel
     }
 
+    private fun hasP2pPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.NEARBY_WIFI_DEVICES
+        } else {
+            Manifest.permission.ACCESS_FINE_LOCATION
+        }
+        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isLocationEnabled(): Boolean {
+        val lm = locationManager ?: return true
+        return LocationManagerCompat.isLocationEnabled(lm)
+    }
+
     override suspend fun start(config: NetworkConfig?): StartResult = withContext(Dispatchers.IO) {
-        val manager = p2pManager ?: return@withContext StartResult.Failed(FailReason.UNSUPPORTED)
-        val chan = ensureChannel() ?: return@withContext StartResult.Failed(FailReason.UNKNOWN)
+        val manager = p2pManager ?: return@withContext StartResult.Failed(
+            FailReason.UNSUPPORTED,
+            "Wi-Fi Direct (P2P) hardware service is unavailable on this device",
+        )
+        if (wifiManager?.isWifiEnabled == false) {
+            return@withContext StartResult.Failed(
+                FailReason.WIFI_OFF,
+                "Wi-Fi is turned off; enable Wi-Fi before starting Wi-Fi Direct sharing",
+            )
+        }
+        if (!hasP2pPermission()) {
+            return@withContext StartResult.Failed(
+                FailReason.NEEDS_WIFI_PERMISSIONS,
+                if (Build.VERSION.SDK_INT >= 33) {
+                    "Nearby Wi-Fi Devices permission was denied"
+                } else {
+                    "Location permission was denied (required for Wi-Fi Direct below Android 13)"
+                },
+            )
+        }
+        val chan = ensureChannel() ?: return@withContext StartResult.Failed(
+            FailReason.UNKNOWN,
+            "Could not initialize WifiP2pManager channel",
+        )
 
         try {
-            removeGroupSync(manager, chan)
+            stopPeerDiscoverySync(manager, chan)
+            if (requestGroupInfoSync(manager, chan) != null) {
+                removeGroupSync(manager, chan)
+                delay(350)
+            }
 
             val proxy = startProxyWithFallback()
             proxyServer = proxy
 
-            val created = createP2pGroup(manager, chan, config)
-            if (!created) {
-                proxy.stop()
-                proxyServer = null
-                return@withContext StartResult.Failed(FailReason.UNKNOWN)
+            var result = createP2pGroup(manager, chan, config)
+            if (result is GroupCreateResult.Failure &&
+                (result.code == WifiP2pManager.BUSY || result.code == WifiP2pManager.ERROR)
+            ) {
+                Log.w(TAG, "Initial createGroup failed (${result.code}), cleaning P2P state and retrying")
+                stopPeerDiscoverySync(manager, chan)
+                removeGroupSync(manager, chan)
+                delay(600)
+                result = createDefaultGroup(manager, chan)
             }
 
-            val group = requestGroupInfoSync(manager, chan)
+            if (result is GroupCreateResult.Failure) {
+                proxy.stop()
+                proxyServer = null
+                return@withContext mapCreateFailure(result)
+            }
+
+            // On Samsung OneUI and many Android 11+ builds, requestGroupInfo returns null briefly right after onSuccess.
+            var group: WifiP2pGroup? = null
+            repeat(GROUP_POLL_ATTEMPTS) { attempt ->
+                group = requestGroupInfoSync(manager, chan)
+                if (group != null) return@repeat
+                if (attempt < GROUP_POLL_ATTEMPTS - 1) delay(GROUP_POLL_DELAY_MS)
+            }
+
             activeGroup = group
             if (group == null) {
                 proxy.stop()
                 proxyServer = null
-                return@withContext StartResult.Failed(FailReason.UNKNOWN)
+                return@withContext StartResult.Failed(
+                    FailReason.UNKNOWN,
+                    "P2P group succeeded but group credentials remained null after ${GROUP_POLL_ATTEMPTS * GROUP_POLL_DELAY_MS}ms",
+                )
             }
 
             acquireLocks()
-            Log.i(TAG, "Wi-Fi Direct group created: ${group.networkName}, proxy on port ${proxy.actualPort}")
+            Log.i(TAG, "Wi-Fi Direct group created: ${group?.networkName}, proxy on port ${proxy.actualPort}")
             StartResult.Started
         } catch (e: CancellationException) {
             throw e
@@ -110,8 +183,31 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
             releaseLocks()
             proxyServer?.stop()
             proxyServer = null
-            StartResult.Failed(FailReason.UNKNOWN)
+            StartResult.Failed(FailReason.UNKNOWN, "${e::class.simpleName}: ${e.message}")
         }
+    }
+
+    private fun mapCreateFailure(failure: GroupCreateResult.Failure): StartResult.Failed {
+        val label = p2pFailureLabel(failure.code)
+        val noteSuffix = failure.note?.let { " ($it)" }.orEmpty()
+        if (failure.code == WifiP2pManager.P2P_UNSUPPORTED) {
+            return StartResult.Failed(FailReason.UNSUPPORTED, "WifiP2pManager: $label$noteSuffix")
+        }
+        if (!isLocationEnabled()) {
+            return StartResult.Failed(
+                FailReason.LOCATION_DISABLED,
+                "Location toggle is off; Android/Samsung requires Location ON for Wi-Fi Direct ($label)$noteSuffix",
+            )
+        }
+        return StartResult.Failed(FailReason.UNKNOWN, "WifiP2pManager.createGroup: $label (code ${failure.code})$noteSuffix")
+    }
+
+    private fun p2pFailureLabel(code: Int): String = when (code) {
+        WifiP2pManager.ERROR -> "ERROR"
+        WifiP2pManager.P2P_UNSUPPORTED -> "P2P_UNSUPPORTED"
+        WifiP2pManager.BUSY -> "BUSY"
+        WifiP2pManager.NO_SERVICE_REQUESTS -> "NO_SERVICE_REQUESTS"
+        else -> "CODE_$code"
     }
 
     private fun startProxyWithFallback(): MowazzeProxyServer {
@@ -203,6 +299,7 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
 
     override val events: Flow<EngineEvent> = flow {
         var seenRunning = false
+        var missingGroupTicks = 0
         var lastBytes: Long = 0
         var lastTime = SystemClock.elapsedRealtime()
 
@@ -213,12 +310,13 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
             activeGroup = group
 
             if (group == null) {
-                if (seenRunning) {
+                if (seenRunning && ++missingGroupTicks >= 2) {
                     emit(EngineEvent.Stopped(null))
                     return@flow
                 }
             } else {
                 seenRunning = true
+                missingGroupTicks = 0
                 val now = SystemClock.elapsedRealtime()
                 val currentBytes = proxyServer?.totalBytes ?: 0L
                 val elapsed = now - lastTime
@@ -242,31 +340,39 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
         }
     }.flowOn(Dispatchers.IO)
 
-    @SuppressLint("MissingPermission")
     private suspend fun createP2pGroup(
         manager: WifiP2pManager,
         channel: WifiP2pManager.Channel,
         config: NetworkConfig?,
-    ): Boolean {
+    ): GroupCreateResult {
         if (Build.VERSION.SDK_INT >= 29 && config != null && config.ssid.isNotBlank()) {
-            val success = tryCreateWithConfig(manager, channel, config)
-            if (success) return true
+            val configured = tryCreateWithConfig(manager, channel, config)
+            if (configured is GroupCreateResult.Success) return configured
         }
+        return createDefaultGroup(manager, channel)
+    }
 
-        return suspendCancellableCoroutine { continuation ->
+    @SuppressLint("MissingPermission")
+    private suspend fun createDefaultGroup(
+        manager: WifiP2pManager,
+        channel: WifiP2pManager.Channel,
+    ): GroupCreateResult = suspendCancellableCoroutine { continuation ->
+        try {
             manager.createGroup(
                 channel,
                 object : WifiP2pManager.ActionListener {
                     override fun onSuccess() {
-                        if (continuation.isActive) continuation.resume(true)
+                        if (continuation.isActive) continuation.resume(GroupCreateResult.Success)
                     }
 
                     override fun onFailure(reason: Int) {
                         Log.w(TAG, "createGroup failed with reason: $reason")
-                        if (continuation.isActive) continuation.resume(false)
+                        if (continuation.isActive) continuation.resume(GroupCreateResult.Failure(reason))
                     }
                 },
             )
+        } catch (e: SecurityException) {
+            if (continuation.isActive) continuation.resume(GroupCreateResult.Failure(WifiP2pManager.ERROR, e.message))
         }
     }
 
@@ -275,11 +381,10 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
         manager: WifiP2pManager,
         channel: WifiP2pManager.Channel,
         config: NetworkConfig,
-    ): Boolean = suspendCancellableCoroutine { continuation ->
+    ): GroupCreateResult = suspendCancellableCoroutine { continuation ->
         try {
-            val rawSsid = config.ssid.trim()
-            val validSsid = if (rawSsid.startsWith("DIRECT-", ignoreCase = true)) rawSsid else "DIRECT-mz-$rawSsid"
-            val validPassword = if (config.password.length >= 8) config.password else "12345678"
+            val validSsid = sanitizeP2pSsid(config.ssid)
+            val validPassword = if (config.password.length >= 8) config.password.take(63) else "12345678"
 
             val p2pConfig = WifiP2pConfig.Builder()
                 .setNetworkName(validSsid)
@@ -291,36 +396,84 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
                 p2pConfig,
                 object : WifiP2pManager.ActionListener {
                     override fun onSuccess() {
-                        if (continuation.isActive) continuation.resume(true)
+                        if (continuation.isActive) continuation.resume(GroupCreateResult.Success)
                     }
 
                     override fun onFailure(reason: Int) {
                         Log.w(TAG, "createGroup with config failed with reason: $reason, falling back")
-                        if (continuation.isActive) continuation.resume(false)
+                        if (continuation.isActive) continuation.resume(GroupCreateResult.Failure(reason))
                     }
                 },
             )
         } catch (e: Exception) {
             Log.w(TAG, "Exception during createGroup with config", e)
-            if (continuation.isActive) continuation.resume(false)
+            if (continuation.isActive) continuation.resume(GroupCreateResult.Failure(WifiP2pManager.ERROR, e.message))
         }
     }
+
+    /**
+     * Enforces Android's strict WifiP2pConfig SSID contract: `^DIRECT-[A-Za-z0-9]{2}.*` and <= 32 UTF-8 bytes.
+     */
+    private fun sanitizeP2pSsid(raw: String): String {
+        val trimmed = raw.trim()
+        val withPrefix = if (Regex("^DIRECT-[A-Za-z0-9]{2}.*").matches(trimmed)) {
+            trimmed
+        } else {
+            val cleanBody = trimmed.replace(Regex("^(?i)DIRECT-"), "").ifBlank { "Mowazze" }
+            "DIRECT-mz-$cleanBody"
+        }
+        val sb = StringBuilder()
+        var byteCount = 0
+        for (ch in withPrefix) {
+            val charBytes = ch.toString().toByteArray(Charsets.UTF_8).size
+            if (byteCount + charBytes > 32) break
+            sb.append(ch)
+            byteCount += charBytes
+        }
+        val truncated = sb.toString()
+        return if (truncated.length >= 10) truncated else "DIRECT-mz-Mowazze"
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun stopPeerDiscoverySync(manager: WifiP2pManager, channel: WifiP2pManager.Channel) =
+        suspendCancellableCoroutine { continuation ->
+            runCatching {
+                manager.stopPeerDiscovery(
+                    channel,
+                    object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            if (continuation.isActive) continuation.resume(Unit)
+                        }
+
+                        override fun onFailure(reason: Int) {
+                            if (continuation.isActive) continuation.resume(Unit)
+                        }
+                    },
+                )
+            }.onFailure {
+                if (continuation.isActive) continuation.resume(Unit)
+            }
+        }
 
     @SuppressLint("MissingPermission")
     private suspend fun removeGroupSync(manager: WifiP2pManager, channel: WifiP2pManager.Channel) =
         suspendCancellableCoroutine { continuation ->
-            manager.removeGroup(
-                channel,
-                object : WifiP2pManager.ActionListener {
-                    override fun onSuccess() {
-                        if (continuation.isActive) continuation.resume(Unit)
-                    }
+            runCatching {
+                manager.removeGroup(
+                    channel,
+                    object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() {
+                            if (continuation.isActive) continuation.resume(Unit)
+                        }
 
-                    override fun onFailure(reason: Int) {
-                        if (continuation.isActive) continuation.resume(Unit)
-                    }
-                },
-            )
+                        override fun onFailure(reason: Int) {
+                            if (continuation.isActive) continuation.resume(Unit)
+                        }
+                    },
+                )
+            }.onFailure {
+                if (continuation.isActive) continuation.resume(Unit)
+            }
         }
 
     @SuppressLint("MissingPermission")
@@ -343,7 +496,6 @@ class WifiDirectShareEngine(context: Context) : ShareEngine {
         val proxyUsage = proxyServer?.clientUsageSnapshot().orEmpty()
         val p2pClients = group.clientList.orEmpty()
 
-        // When Android 11+ hides ip neigh, a sole P2P client maps directly to the sole active proxy client IP.
         val soleProxyIp = proxyUsage.keys.firstOrNull { it != "127.0.0.1" && it != "::1" }
 
         return p2pClients.map { device ->

@@ -6,8 +6,11 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
+import android.os.Process
 import android.os.ResultReceiver
+import android.system.Os
 import android.util.Base64
 import com.mowazze3.data.HiddenApi
 import java.lang.reflect.Proxy
@@ -18,26 +21,44 @@ import kotlin.system.exitProcess
 
 private const val TETHERING_WIFI = 0
 private const val CONNECTIVITY_SCOPE_GLOBAL = 1
+private const val SHELL_UID = 2000
 private const val SHELL_PACKAGE = "com.android.shell"
+private const val SYSTEM_PACKAGE = "android"
 private const val LISTENER_DESCRIPTOR = "android.net.IIntResultListener"
 
 /**
- * Executed in a privileged uid=0 process via:
- * `CLASSPATH=<apkPath> /system/bin/app_process /system/bin com.mowazze3.data.root.RootTetherHelper <start|stop|read>`
+ * Executed in a privileged process via:
+ * `CLASSPATH=<apkPath> /system/bin/app_process /system/bin com.mowazze3.data.root.RootTetherHelper [--as-shell] <start|stop|read>`
  */
 object RootTetherHelper {
     @JvmStatic
     fun main(args: Array<String>) {
-        val action = args.firstOrNull() ?: "start"
-        HiddenApi.allowAll()
+        var asShell = false
+        var action = "start"
+        args.forEach { arg ->
+            if (arg == "--as-shell") asShell = true else action = arg
+        }
+
+        if (asShell && Process.myUid() == 0) {
+            runCatching {
+                Os.setgid(SHELL_UID)
+                Os.setuid(SHELL_UID)
+            }
+        }
+
+        runCatching { Looper.prepareMainLooper() }
+        runCatching { HiddenApi.allowAll() }
+
+        val callerPkg = if (Process.myUid() == SHELL_UID) SHELL_PACKAGE else SYSTEM_PACKAGE
+
         try {
             when (action) {
                 "start" -> {
-                    val code = callTethering(start = true)
+                    val code = callTethering(start = true, callerPkg = callerPkg)
                     println("RESULT=$code")
                 }
                 "stop" -> {
-                    val code = callTethering(start = false)
+                    val code = callTethering(start = false, callerPkg = callerPkg)
                     println("RESULT=$code")
                 }
                 "read" -> {
@@ -71,7 +92,7 @@ object RootTetherHelper {
     private fun aidl(interfaceName: String, binder: IBinder): Any =
         Class.forName("$interfaceName\$Stub").getMethod("asInterface", IBinder::class.java).invoke(null, binder)!!
 
-    private fun callTethering(start: Boolean): Int {
+    private fun callTethering(start: Boolean, callerPkg: String): Int {
         val latch = CountDownLatch(1)
         val resultCode = AtomicInteger(-1)
 
@@ -87,7 +108,7 @@ object RootTetherHelper {
             val args = method.parameterTypes.map { type ->
                 when {
                     type == Int::class.javaPrimitiveType -> TETHERING_WIFI
-                    type == String::class.java -> if (firstString) SHELL_PACKAGE.also { firstString = false } else null
+                    type == String::class.java -> if (firstString) callerPkg.also { firstString = false } else null
                     type.name == "android.net.TetheringRequestParcel" -> requestParcel(type)
                     type.name == LISTENER_DESCRIPTOR -> listener
                     else -> null
@@ -108,7 +129,7 @@ object RootTetherHelper {
                 when (type) {
                     Int::class.javaPrimitiveType -> TETHERING_WIFI
                     Boolean::class.javaPrimitiveType -> false
-                    String::class.java -> SHELL_PACKAGE
+                    String::class.java -> callerPkg
                     ResultReceiver::class.java -> receiver
                     else -> null
                 }
