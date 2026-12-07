@@ -174,7 +174,13 @@ adb shell run-as com.mowazze3 touch files/use_fake_engine
 ## 📈 GitHub History & License
 
 <p align="center">
-  <img src="https://github-readme-stats.vercel.app/api?username=mahmoudteirdev&show_icons=true&theme=transparent&hide_border=true" alt="Mahmoud Teir GitHub Stats" />
+  <img src="https://img.shields.io/github/last-commit/mahmoudteirdev/mowazze?style=flat-square&color=0D9488" alt="Last Commit" />
+  <img src="https://img.shields.io/github/stars/mahmoudteirdev/mowazze?style=flat-square&color=FFB020" alt="GitHub Stars" />
+  <img src="https://img.shields.io/github/downloads/mahmoudteirdev/mowazze/total?style=flat-square&color=1D4ED8" alt="Total Release Downloads" />
+</p>
+
+<p align="center">
+  <img src="https://streak-stats.demolab.com?user=mahmoudteirdev&theme=transparent&hide_border=true" alt="Mahmoud Teir GitHub Streak" />
 </p>
 
 * **Author:** Mahmoud Teir ([@mahmoudteirdev](https://github.com/mahmoudteirdev))
